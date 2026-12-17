@@ -1,0 +1,22 @@
+{
+  "target": "newsfeed",
+  "impl": "fanout",
+  "seed": 101002,
+  "ops": [
+    {
+      "op": "like",
+      "me": 4,
+      "post_id": 5
+    },
+    {
+      "op": "reconcile_like_counts"
+    }
+  ],
+  "schedule": [
+    0,
+    0,
+    0,
+    1
+  ],
+  "faults": []
+}

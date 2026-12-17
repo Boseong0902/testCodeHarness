@@ -1,0 +1,26 @@
+[project]
+name = "testcodeharness"
+version = "0.1.0"
+description = "비기능 요구사항 검증과 위험 탐지 하네스"
+requires-python = ">=3.12,<3.13"
+# 대상의 app.writes · app.feed 를 import 하는 데 필요한 것만, 대상과 같은 버전으로 둔다
+dependencies = [
+  "sqlalchemy[asyncio]==2.0.36",
+  "asyncpg==0.30.0",
+  "cachetools==5.5.0",
+]
+
+[dependency-groups]
+dev = [
+  "pytest==8.3.4",
+  "pytest-asyncio==0.25.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

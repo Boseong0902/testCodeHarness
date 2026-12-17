@@ -1,0 +1,27 @@
+{
+  "target": "newsfeed",
+  "impl": "fanout",
+  "seed": 50035,
+  "ops": [
+    {
+      "op": "approve",
+      "me": 2,
+      "club_id": 2,
+      "user_id": 5
+    },
+    {
+      "op": "create_post",
+      "me": 1,
+      "club_id": 2,
+      "visibility": "PRIVATE",
+      "content": "new5"
+    }
+  ],
+  "schedule": [
+    1,
+    1,
+    1,
+    1
+  ],
+  "faults": []
+}
