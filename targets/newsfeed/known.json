@@ -1,0 +1,24 @@
+[
+  {
+    "id": "fanout-create-approve",
+    "invariant": "I1",
+    "impl": "fanout",
+    "ops": [
+      "create_post",
+      "approve"
+    ],
+    "fault": false,
+    "reason": "글 작성과 가입 승인이 겹치면 서로의 줄을 못 봐 그 글이 새 회원의 우편함에서 빠진다. 대상의 app/writes.py 주석이 적어 둔 한계다"
+  },
+  {
+    "id": "fanout-create-follow",
+    "invariant": "I1",
+    "impl": "fanout",
+    "ops": [
+      "create_post",
+      "follow"
+    ],
+    "fault": false,
+    "reason": "글 작성과 팔로우가 겹치면 서로의 줄을 못 봐 그 글이 새 팔로워의 우편함에서 빠진다. 대상의 app/writes.py 주석이 적어 둔 한계다"
+  }
+]

@@ -1,0 +1,26 @@
+{
+  "target": "newsfeed",
+  "impl": "fanout",
+  "seed": 101288,
+  "ops": [
+    {
+      "op": "update_post",
+      "me": 2,
+      "post_id": 4,
+      "visibility": "PUBLIC",
+      "content": "new2"
+    },
+    {
+      "op": "leave",
+      "me": 1,
+      "club_id": 2
+    }
+  ],
+  "schedule": [
+    1,
+    1,
+    1,
+    1
+  ],
+  "faults": []
+}
