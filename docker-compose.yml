@@ -1,0 +1,25 @@
+name: tch
+
+services:
+  db:
+    image: postgres:15.18
+    # deadlock_timeout: 모두 막혔을 때 DB 가 빨리 풀어 주게 한다(기본 1초)
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements",
+              "-c", "deadlock_timeout=100ms"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-feed}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?.env 에 POSTGRES_PASSWORD 를 적는다}
+      POSTGRES_DB: feed_harness
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ${NEWSFEED_PATH:-../tset/testNewsFeed}/db/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:55460:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:
