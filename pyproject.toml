@@ -3,11 +3,16 @@ name = "testcodeharness"
 version = "0.1.0"
 description = "비기능 요구사항 검증과 위험 탐지 하네스"
 requires-python = ">=3.12,<3.13"
-# 대상의 app.writes · app.feed 를 import 하는 데 필요한 것만, 대상과 같은 버전으로 둔다
+# 대상의 앱 · 시드 생성기 · 시험을 돌리는 데 필요한 것만, 대상과 같은 버전으로 둔다
 dependencies = [
   "sqlalchemy[asyncio]==2.0.36",
   "asyncpg==0.30.0",
   "cachetools==5.5.0",
+  "fastapi==0.115.6",
+  "uvicorn==0.34.0",
+  "pydantic-settings==2.7.0",
+  "httpx==0.28.1",
+  "numpy==2.5.5",
 ]
 
 [dependency-groups]
