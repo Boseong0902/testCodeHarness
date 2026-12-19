@@ -13,6 +13,10 @@ BUMP = {"op": "bump", "row": 1}
 NOISE = {"op": "noise"}
 
 
+def fake_case(impl, seed, ops, schedule, faults=()):
+    return Case("fake", impl, seed, ops, schedule, list(faults), {"rows": [1, 2]})
+
+
 @pytest.mark.parametrize("impl", ["fanout", "live_rank"])
 def test_make_case_is_pure_and_json(impl):
     target = load_target("newsfeed")
@@ -28,17 +32,19 @@ def test_make_case_is_pure_and_json(impl):
     ([1], [1, 0, 0, 1]),  # 다 쓰면 번호가 작은 작업부터 끝낸다
 ])
 async def test_run_case_follows_schedule(engine, fake, given, actual):
-    out = await run_case(fake, engine, Case("fake", "racy", 1, [NOISE, NOISE], given))
+    out = await run_case(fake, engine, fake_case("racy", 1, [NOISE, NOISE], given))
     assert out.schedule == actual
+
+
+# 한 행에서 기다리는 작업은 하나까지다. 둘이 줄 서면 PostgreSQL 이 깨우는 순서가 드물게 바뀐다(harness/schedule.py 의 한계)
+ONE_WAITER = [BUMP, BUMP, {"op": "lock", "rows": [2, 3]}, {"op": "lock", "rows": [3, 2]}]
 
 
 @pytest.mark.parametrize("case", [
     # 갱신 손실 뒤에 데드락까지 나는 순서
-    Case("fake", "racy", 1, [BUMP, BUMP, {"op": "lock", "rows": [1, 2]}, {"op": "lock", "rows": [2, 1]}],
-         [0, 1, 0, 1, 0, 1, 2, 3, 2, 3]),
+    Case("fake", "racy", 1, ONE_WAITER, [0, 1, 0, 1, 0, 1, 2, 3, 2, 3], [], {"rows": [1, 2, 3]}),
     # 순서를 시드로 고르고 하나를 끊는다
-    *(Case("fake", "racy", seed, [BUMP, BUMP, {"op": "lock", "rows": [1, 2]}, {"op": "lock", "rows": [2, 1]}],
-           [], [[0, 3]]) for seed in range(3)),
+    *(Case("fake", "racy", seed, ONE_WAITER, [], [[0, 3]], {"rows": [1, 2, 3]}) for seed in range(3)),
 ])
 async def test_same_case_gives_same_outcome(engine, fake, case):
     outs = [await run_case(fake, engine, case) for _ in range(5)]
@@ -52,7 +58,7 @@ async def test_same_case_gives_same_outcome(engine, fake, case):
 
 async def test_minimize_keeps_only_the_two_causes(engine, fake):
     ops = [NOISE, {"op": "other"}, BUMP, {"op": "bump", "row": 2}, NOISE, BUMP]
-    case = Case("fake", "racy", 1, ops, [0, 2, 1, 5, 3, 2, 4, 5, 2, 5, 3, 0], [[4, 1]])
+    case = fake_case("racy", 1, ops, [0, 2, 1, 5, 3, 2, 4, 5, 2, 5, 3, 0], [[4, 1]])
     small = await minimize(fake, engine, case, "LOST")
     # other 만 남기면 위반은 있지만 다른 불변식이다. 그쪽으로 줄이면 안 된다
     assert small.ops == [BUMP, BUMP]
@@ -63,7 +69,7 @@ async def test_minimize_keeps_only_the_two_causes(engine, fake):
 
 
 async def test_minimize_keeps_the_fault_that_causes_it(engine, fake):
-    case = Case("fake", "racy", 1, [NOISE, {"op": "half"}], [0, 1, 1, 0, 1], [[0, 1], [1, 3]])
+    case = fake_case("racy", 1, [NOISE, {"op": "half"}], [0, 1, 1, 0, 1], [[0, 1], [1, 3]])
     small = await minimize(fake, engine, case, "HALF")
     assert (small.ops, small.faults) == ([{"op": "half"}], [[0, 3]])
 

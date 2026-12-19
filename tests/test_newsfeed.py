@@ -1,6 +1,7 @@
 """newsfeed 대상: 안전장치와, 있는 결함만 잡는지(구현 계획 1-4 · 1-5)."""
 from collections import Counter
 from pathlib import Path
+from random import Random
 
 import pytest
 from sqlalchemy import text
@@ -15,6 +16,10 @@ from harness.target import load_target
 @pytest.fixture
 def newsfeed():
     return load_target("newsfeed")
+
+
+def newsfeed_case(newsfeed, seed: int, ops: list[dict], schedule=()) -> Case:
+    return Case("newsfeed", "fanout", seed, ops, list(schedule), [], newsfeed.make_world(seed))
 
 
 def overlap(a: int, b: int) -> list[int]:
@@ -41,7 +46,7 @@ async def test_reset_refuses_other_database(engine, newsfeed):
                 await raw.execute(sql.read_text(encoding="utf-8"))
             await conn.execute(text("INSERT INTO users (username) VALUES ('keep')"))
         with pytest.raises(RuntimeError):
-            await newsfeed.reset(other, "fanout", 1)
+            await newsfeed.reset(other, "fanout", newsfeed.make_world(1))
         async with other.connect() as conn:
             assert (await conn.execute(text("SELECT username FROM users"))).scalars().all() == ["keep"]
     finally:
@@ -52,7 +57,7 @@ async def test_reset_refuses_other_database(engine, newsfeed):
 
 async def test_create_and_approve_break_i1_only_when_overlapped(engine, newsfeed):
     def case(seed, user, schedule):
-        return Case("newsfeed", "fanout", seed, [
+        return newsfeed_case(newsfeed, seed, [
             {"op": "create_post", "me": 1, "club_id": 1, "visibility": "PRIVATE", "content": "new"},
             {"op": "approve", "me": 1, "club_id": 1, "user_id": user}], schedule)
 
@@ -87,11 +92,11 @@ async def drift(engine) -> dict[int, int]:
 async def liked_case(newsfeed, engine, second: int, first_drift: int = 0):
     """사용자 1 과 second 가 같은 글의 좋아요를 지운 뒤 다시 누르는 사례. 둘 다 볼 수 있는 글을 찾는다."""
     for seed, post in ((s, p) for s in range(1, 10) for p in range(1, 7)):
-        if newsfeed.make_world(seed).posts[post].drift != first_drift:
+        if newsfeed.make_world(seed)["posts"][post - 1]["drift"] != first_drift:
             continue
         ops = [{"op": kind, "me": me, "post_id": post} for kind in ("unlike", "like") for me in (1, second)]
         # 취소 둘을 차례로 끝낸 뒤 좋아요 둘을 한 문장씩 번갈아 돌린다
-        case = Case("newsfeed", "fanout", seed, ops, [0] * 5 + [1] * 5 + [2, 3] * 5)
+        case = newsfeed_case(newsfeed, seed, ops, [0] * 5 + [1] * 5 + [2, 3] * 5)
         out = await run_case(newsfeed, engine, case)
         if all(r.status == "ok" for r in out.results):
             return case, out
@@ -137,21 +142,21 @@ async def test_read_then_write_like_count_breaks_i2(engine, newsfeed, monkeypatc
 ])
 async def test_i2_allows_zero_only_after_reconcile(engine, newsfeed, locked, drifted, times, reconcile, found):
     ops, results = ([{"op": "reconcile_like_counts"}], [Result(reconcile)]) if reconcile else ([], [])
-    await newsfeed.reset(engine, "fanout", 100000)
+    await newsfeed.reset(engine, "fanout", newsfeed.make_world(100000))
     first = await drift(engine)
     post = next(p for p, d in first.items() if bool(d) == drifted)
     async with engine.begin() as conn:
         await conn.execute(text("UPDATE post_counters SET like_count = like_count + :n WHERE post_id = :p"),
                            {"n": times * (first[post] or 1), "p": post})
-    violations = await newsfeed.check(engine, "fanout", Case("newsfeed", "fanout", 100000, ops), results)
+    violations = await newsfeed.check(engine, "fanout", newsfeed_case(newsfeed, 100000, ops), results)
     assert {v.invariant for v in violations} == found
 
 
 async def test_i4_counts_db_errors_of_requests_only(engine, newsfeed, locked):
-    await newsfeed.reset(engine, "fanout", 1)
+    await newsfeed.reset(engine, "fanout", newsfeed.make_world(1))
     ops = [{"op": "like", "me": 1, "post_id": 1}, {"op": "reconcile_like_counts"}]
     results = [Result("error", "SQLSTATE 40P01 DBAPIError: deadlock detected")] * 2
-    found = await newsfeed.check(engine, "fanout", Case("newsfeed", "fanout", 1, ops), results)
+    found = await newsfeed.check(engine, "fanout", newsfeed_case(newsfeed, 1, ops), results)
     assert [v.invariant for v in found] == ["I4"]
     assert "40P01" in found[0].detail
 
@@ -162,7 +167,7 @@ async def test_periodic_jobs_have_rows_to_fix(engine, newsfeed, locked):
 
     drifted = moved = expired = 0
     for seed in range(100000, 100020):
-        await newsfeed.reset(engine, "live_rank", seed)
+        await newsfeed.reset(engine, "live_rank", newsfeed.make_world(seed))
         before = await drift(engine)
         async with engine.connect() as conn:
             old = await ranks(conn)
@@ -191,7 +196,7 @@ async def test_generated_args_mostly_change_something(engine, newsfeed, locked):
         f"(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)), '[]') FROM {t} t)::text" for t in tables))
     tried, changed, new_post = Counter(), Counter(), 0
     for seed in range(100000, 100120):
-        await newsfeed.reset(engine, "fanout", seed)
+        await newsfeed.reset(engine, "fanout", newsfeed.make_world(seed))
         async with engine.connect() as conn:
             before = (await conn.execute(state)).one()
             for op in make_case(newsfeed, "fanout", seed).ops:
@@ -210,6 +215,21 @@ async def test_generated_args_mostly_change_something(engine, newsfeed, locked):
     del tried["reconcile_like_counts"]
     assert len(tried) == 10 and min(tried.values()) >= 15
     assert {op: f"{changed[op]}/{n}" for op, n in tried.items() if changed[op] < 0.7 * n} == {}
+
+
+async def test_pair_args_succeed_in_the_first_world(engine, newsfeed, locked):
+    tried = set()
+    for seed in (1, 2, 3):
+        world = newsfeed.make_world(seed)
+        # 쌍의 자리마다 인자를 따로 고르므로 서로 다른 작업을 모두 돌린다
+        ops = {str(op): op for pair in newsfeed.gen_pairs(Random(seed), "fanout", world) for op in pair}
+        await newsfeed.reset(engine, "fanout", world)
+        async with engine.connect() as conn:
+            for op in ops.values():
+                await newsfeed.bind(op, "fanout")(NoCommit(conn))  # 거절되면 예외가 난다
+                await conn.rollback()
+                tried.add(op["op"])
+    assert len(tried) == 11
 
 
 async def test_live_rank_runs_clean_in_series(engine, newsfeed):
