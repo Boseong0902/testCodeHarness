@@ -24,13 +24,17 @@ class Case:
     ops: list[dict]
     schedule: list[int] = field(default_factory=list)
     faults: list[list[int]] = field(default_factory=list)
+    world: dict = field(default_factory=dict)
 
     def save(self, path: Path) -> None:
         path.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), encoding="utf-8")
 
     @classmethod
     def load(cls, path: Path) -> "Case":
-        return cls(**json.loads(path.read_text(encoding="utf-8")))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if "world" not in data:  # 시드로 다시 만들면 세계를 만드는 코드가 바뀌었을 때 조용히 「위반 없음」이 된다
+            raise ValueError(f"처음 세계(world)가 없는 옛 사례다: {path}")
+        return cls(**data)
 
 
 @dataclass
@@ -52,9 +56,10 @@ class Outcome:
 
 def make_case(target, impl: str, seed: int) -> Case:
     rng = Random(f"case-{seed}")
-    ops = target.gen_ops(rng, impl, seed)
+    world = target.make_world(seed)
+    ops = target.gen_ops(rng, impl, world)
     faults = [[rng.randrange(len(ops)), rng.randint(1, MAX_STATEMENT)]] if rng.random() < 0.5 else []
-    return Case(getattr(target, "name", type(target).__name__), impl, seed, ops, [], faults)
+    return Case(getattr(target, "name", type(target).__name__), impl, seed, ops, [], faults, world)
 
 
 def _chooser(case: Case):
@@ -71,7 +76,7 @@ async def run_case(target, engine: AsyncEngine, case: Case) -> Outcome:
     async with engine.connect() as guard:
         # 사례마다 DB 를 비운다. 같은 DB 를 쓰는 다른 실행(시험 등)과 겹치지 않게 트랜잭션이 끝날 때까지 잠근다
         await guard.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": LOCK_KEY})
-        await target.reset(engine, case.impl, case.seed)
+        await target.reset(engine, case.impl, case.world)
         trace = await run_steps(engine, [target.bind(op, case.impl) for op in case.ops],
                                 _chooser(case), case.faults)
         for op, result in zip(case.ops, trace.results, strict=True):
@@ -145,36 +150,46 @@ def classify(target, known: list[dict], case: Case, invariant: str) -> tuple[str
     return ("known", hit["id"]) if hit else ("new", None)
 
 
-async def explore(target, engine: AsyncEngine, impl: str, seed: int, runs: int, out_dir: Path) -> dict:
-    """시드 seed 부터 runs 개를 돌리고 보고서 내용을 돌려준다. 사례는 찾는 즉시 out_dir 에 쓴다."""
-    known = load_known(getattr(target, "name", type(target).__name__))
+async def explore(target, engine: AsyncEngine, impl: str, seed: int, runs: int, pairs: int, out_dir: Path) -> dict:
+    """시드 seed 부터 세계 pairs 개에서 작업 쌍을 훑고 사례 runs 개를 돌린다. 보고서 내용을 돌려준다.
+
+    사례는 찾는 즉시 out_dir 에 쓴다.
+    """
+    name = getattr(target, "name", type(target).__name__)
+    known = load_known(name)
     stats: dict[str, Counter] = {}
     found: dict[tuple, dict] = {}
     overlaps: Counter = Counter()
-    for s in range(seed, seed + runs):
-        case = make_case(target, impl, s)
-        broken: dict[str, tuple[Case, str, Path]] = {}  # 불변식마다 처음 깨진 순서만 줄인다
-        for ordered in _orders(case):
-            out = await run_case(target, engine, ordered)
-            for op, result in zip(case.ops, out.results, strict=True):
-                stats.setdefault(op["op"], Counter())[result.status] += 1
-            overlaps.update(overlapped(case, out))
-            for v in out.violations:
-                if v.invariant not in broken:
-                    # 다음 순서나 줄이는 도중에 실행이 실패해도 찾은 것이 남게 먼저 쓴다
-                    out_dir.mkdir(parents=True, exist_ok=True)
-                    path = out_dir / f"case-{s}-{v.invariant}.json"
-                    original = replace(case, schedule=out.schedule)
-                    original.save(path)
-                    broken[v.invariant] = original, v.detail, path
-        for invariant, (original, detail, path) in broken.items():
+    executions = 0
+
+    async def run(case: Case, label: str, broken: dict) -> Outcome:
+        """한 번 돌려 세고, 처음 깨진 불변식이면 사례를 쓰고 broken 에 넣는다."""
+        nonlocal executions
+        out = await run_case(target, engine, case)
+        executions += 1
+        for op, result in zip(case.ops, out.results, strict=True):
+            stats.setdefault(op["op"], Counter())[result.status] += 1
+        overlaps.update(overlapped(case, out))
+        for v in out.violations:
+            if v.invariant not in broken:
+                # 다음 순서나 줄이는 도중에 실행이 실패해도 찾은 것이 남게 먼저 쓴다
+                out_dir.mkdir(parents=True, exist_ok=True)
+                path = out_dir / f"case-{label}-{v.invariant}.json"
+                original = replace(case, schedule=out.schedule)
+                original.save(path)
+                broken[v.invariant] = original, v.detail, path, executions
+        return out
+
+    async def settle(broken: dict) -> None:
+        """사례마다 처음 깨진 순서만 줄여 같은 원인끼리 묶는다."""
+        for invariant, (original, detail, path, at) in broken.items():
             error = None
             try:
                 small = await minimize(target, engine, original, invariant)
             except NotReproduced as exc:  # 재현되지 않아도 버리지 않고 원래 사례와 실제 순서를 남긴다
                 small, error = original, str(exc)
             # 최소화하지 못한 것은 작업 이름이 같아도 원인이 같다고 볼 수 없다
-            key = (invariant, frozenset(op["op"] for op in small.ops), bool(small.faults), s if error else None)
+            key = (invariant, frozenset(op["op"] for op in small.ops), bool(small.faults), path.name if error else None)
             if key in found:
                 found[key]["count"] += 1
                 path.unlink()
@@ -183,16 +198,35 @@ async def explore(target, engine: AsyncEngine, impl: str, seed: int, runs: int, 
             small.save(path)
             found[key] = {"status": status, "known_id": known_id, "invariant": invariant,
                           "ops": [op["op"] for op in small.ops], "fault": bool(small.faults), "count": 1,
-                          "first_seed": s, "case": path.name, "detail": detail, "minimize_error": error}
-    never_ok = sorted(name for name, c in stats.items() if not c["ok"])
-    pairs = {f"{a} + {b}": overlaps[a, b] for a, b in combinations_with_replacement(sorted(stats), 2)}
+                          "first_seed": original.seed, "first_execution": at, "case": path.name, "detail": detail,
+                          "minimize_error": error}
+
+    for s in range(seed, seed + pairs):
+        world = target.make_world(s)
+        for ops in target.gen_pairs(Random(f"pairs-{s}"), impl, world):
+            broken = {}
+            label = "-".join([str(s), *(op["op"] for op in ops)])
+            serial = await run(Case(name, impl, s, ops, [0], [], world), label, broken)
+            # 첫째를 마지막 문장(커밋) 앞에 세우고 둘째를 끝까지 보낸다. 둘째가 첫째의 잠금에 막히면 첫째가 먼저 커밋한다
+            stop = serial.schedule.count(0) - 1
+            await run(Case(name, impl, s, ops, [0] * stop + [1] * 20 + [0], [], world), label, broken)
+            await settle(broken)
+    for s in range(seed, seed + runs):
+        broken = {}
+        for ordered in _orders(make_case(target, impl, s)):
+            await run(ordered, str(s), broken)
+        await settle(broken)
+
+    never_ok = sorted(op for op, c in stats.items() if not c["ok"])
+    seen = {f"{a} + {b}": overlaps[a, b] for a, b in combinations_with_replacement(sorted(stats), 2)}
     return {
-        "target": getattr(target, "name", type(target).__name__), "impl": impl, "seed": seed, "runs": runs, "executions": runs * ORDERS,
-        "ops": {name: {"run": c.total(), **{k: c[k] for k in ("ok", "rejected", "killed", "error")}}
-                for name, c in sorted(stats.items())},
-        "overlaps": {pair: n for pair, n in pairs.items() if n},
+        "target": name, "target_version": target.target_version() if hasattr(target, "target_version") else None,
+        "impl": impl, "seed": seed, "runs": runs, "pairs": pairs, "executions": executions,
+        "ops": {op: {"run": c.total(), **{k: c[k] for k in ("ok", "rejected", "killed", "error")}}
+                for op, c in sorted(stats.items())},
+        "overlaps": {pair: n for pair, n in seen.items() if n},
         "violations": list(found.values()),
         "not_checked": [*getattr(target, "not_checked", ()),
-                        *(f"{name} 은 한 번도 성공하지 않았다" for name in never_ok),
-                        *(f"{pair} 은 둘 다 성공하며 겹친 적이 없다" for pair, n in pairs.items() if not n)],
+                        *(f"{op} 은 한 번도 성공하지 않았다" for op in never_ok),
+                        *(f"{pair} 은 둘 다 성공하며 겹친 적이 없다" for pair, n in seen.items() if not n)],
     }

@@ -1,0 +1,3 @@
+#!/bin/sh
+# 켜기: git config core.hooksPath .githooks
+exec uv run --no-project python .claude/hooks/guard_baseline.py --staged

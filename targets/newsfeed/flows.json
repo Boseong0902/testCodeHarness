@@ -1,0 +1,18 @@
+[
+  {"trigger": "GET /health", "op": null, "reason": "데이터를 읽지도 바꾸지도 않는다"},
+  {"trigger": "GET /feed", "op": null, "reason": "쓰지 않는다. 모든 작업이 끝난 뒤 I1 판정이 읽는다. 쓰기와 동시에 읽는 피드는 검사하지 않는다"},
+  {"trigger": "POST /posts", "op": "create_post"},
+  {"trigger": "PATCH /posts/{post_id}", "op": "update_post"},
+  {"trigger": "DELETE /posts/{post_id}", "op": "delete_post"},
+  {"trigger": "POST /posts/{post_id}/likes", "op": "like"},
+  {"trigger": "DELETE /posts/{post_id}/likes", "op": "unlike"},
+  {"trigger": "POST /clubs/{club_id}/members", "op": "request_join"},
+  {"trigger": "POST /clubs/{club_id}/members/{user_id}/approve", "op": "approve"},
+  {"trigger": "DELETE /clubs/{club_id}/members/me", "op": "leave"},
+  {"trigger": "POST /users/{user_id}/follow", "op": "follow"},
+  {"trigger": "DELETE /users/{user_id}/follow", "op": "unfollow"},
+  {"trigger": "periodic:reconcile_like_counts", "op": "reconcile_like_counts"},
+  {"trigger": "periodic:tick_feed_rank_live", "op": "tick"},
+  {"trigger": "periodic:refresh_feed_rank_mv", "op": null, "reason": "뷰를 읽는 구현체(optimized · fanout_matView 계열)에서만 뜬다. 하네스의 대상 구현체가 아니다"},
+  {"trigger": "periodic:maintain_recent_mailbox", "op": null, "reason": "fanout_matView_batched 에서만 뜬다. 하네스의 대상 구현체가 아니다"}
+]

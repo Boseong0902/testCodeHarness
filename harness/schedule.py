@@ -1,4 +1,8 @@
-"""여러 작업을 SQL 문장 단위로 번갈아 실행한다. 고르는 순서가 같으면 같은 일이 일어난다."""
+"""여러 작업을 SQL 문장 단위로 번갈아 실행한다. 고르는 순서가 같으면 같은 일이 일어난다.
+
+한계: 한 행을 둘 이상이 줄 서서 기다리면, 잠금이 풀릴 때 PostgreSQL 이 깨우는 순서가 아주 드물게 바뀐다.
+문장 하나 안에서 나는 일이라 여기서 고를 수 없다.
+"""
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field

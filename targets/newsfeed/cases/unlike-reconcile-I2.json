@@ -17,5 +17,173 @@
     0,
     1
   ],
-  "faults": []
+  "faults": [],
+  "world": {
+    "users": 5,
+    "clubs": [
+      1,
+      2
+    ],
+    "members": [
+      [
+        1,
+        1,
+        "APPROVED"
+      ],
+      [
+        1,
+        2,
+        "PENDING"
+      ],
+      [
+        1,
+        3,
+        "APPROVED"
+      ],
+      [
+        1,
+        4,
+        "PENDING"
+      ],
+      [
+        1,
+        5,
+        "PENDING"
+      ],
+      [
+        2,
+        1,
+        "APPROVED"
+      ],
+      [
+        2,
+        2,
+        "APPROVED"
+      ],
+      [
+        2,
+        3,
+        "APPROVED"
+      ],
+      [
+        2,
+        4,
+        "PENDING"
+      ],
+      [
+        2,
+        5,
+        "PENDING"
+      ]
+    ],
+    "follows": [
+      [
+        1,
+        5
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        2,
+        4
+      ],
+      [
+        3,
+        1
+      ],
+      [
+        3,
+        2
+      ],
+      [
+        3,
+        4
+      ],
+      [
+        4,
+        2
+      ],
+      [
+        5,
+        1
+      ],
+      [
+        5,
+        3
+      ]
+    ],
+    "posts": [
+      {
+        "club": 1,
+        "sender": 5,
+        "visibility": "PUBLIC",
+        "age_min": 23070,
+        "likers": [
+          4,
+          5
+        ],
+        "drift": 0
+      },
+      {
+        "club": 2,
+        "sender": 4,
+        "visibility": "PUBLIC",
+        "age_min": 32460,
+        "likers": [
+          4,
+          5
+        ],
+        "drift": -1
+      },
+      {
+        "club": 2,
+        "sender": 3,
+        "visibility": "PUBLIC",
+        "age_min": 40080,
+        "likers": [
+          2,
+          5
+        ],
+        "drift": 0
+      },
+      {
+        "club": 1,
+        "sender": 3,
+        "visibility": "PUBLIC",
+        "age_min": 24720,
+        "likers": [
+          2,
+          4,
+          5
+        ],
+        "drift": -1
+      },
+      {
+        "club": 2,
+        "sender": 5,
+        "visibility": "PUBLIC",
+        "age_min": 43230,
+        "likers": [
+          2,
+          4,
+          5
+        ],
+        "drift": -1
+      },
+      {
+        "club": 2,
+        "sender": 2,
+        "visibility": "PRIVATE",
+        "age_min": 15600,
+        "likers": [
+          2,
+          3,
+          5
+        ],
+        "drift": -1
+      }
+    ]
+  }
 }
