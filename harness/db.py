@@ -20,5 +20,5 @@ def make_engine() -> AsyncEngine:
     load_env()
     return create_async_engine(URL.create(
         "postgresql+asyncpg", os.environ.get("POSTGRES_USER") or "feed", os.environ["POSTGRES_PASSWORD"],
-        "127.0.0.1", 55460, "feed_harness",
+        "127.0.0.1", 55460, os.environ.get("HARNESS_DB") or "feed_harness",
     ))
