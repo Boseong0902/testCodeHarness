@@ -46,14 +46,18 @@ class FakeTarget:
     checks = 0
     fail_at_check = None  # 몇 번째 검사에서 하네스 실패를 낼까
 
-    def gen_ops(self, rng, impl, seed):
+    def op_names(self, impl):
+        return ["bump", "noise", "fail", "half", "locked"]
+
+    def gen_ops(self, rng, impl, seed, only=None):
         if impl == "always":
             return [{"op": "other"}]
         if impl == "mixed":
             return [{"op": "noise"}]
         if impl == "flaky":
             return [{"op": "noise"}, {"op": "noise"}]
-        return [{"op": rng.choice(["bump", "noise"]), "row": 1} for _ in range(rng.randint(2, 6))]
+        names = sorted(only) if only else ["bump", "noise"]
+        return [{"op": rng.choice(names), "row": 1} for _ in range(rng.randint(2, 6))]
 
     async def reset(self, engine, impl, seed):
         async with engine.begin() as conn:
@@ -78,6 +82,11 @@ class FakeTarget:
                 await conn.execute(text("UPDATE tch_test SET a = a + 1 WHERE id = 1"))
                 await conn.commit()
                 await conn.execute(text("UPDATE tch_test SET b = b + 1 WHERE id = 1"))
+            elif op["op"] == "fail":  # 늘 DB 오류로 끝난다. 발자국을 기록할 성공 실행이 없다
+                await conn.execute(text("SELECT 1 / 0"))
+            elif op["op"] == "locked":  # EXPLAIN 이 안 되는 문장(LOCK) 뒤에 쓴다
+                await conn.execute(text("LOCK TABLE tch_test IN ROW EXCLUSIVE MODE"))
+                await conn.execute(text("UPDATE tch_test SET n = n + 1 WHERE id = :r"), {"r": op["row"]})
             elif op["op"] == "bug":
                 raise TypeError("작업을 잘못 불렀다")
             else:

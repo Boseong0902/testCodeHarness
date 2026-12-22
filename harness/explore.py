@@ -50,11 +50,19 @@ class Outcome:
     results: list[Result]
 
 
-def make_case(target, impl: str, seed: int) -> Case:
-    rng = Random(f"case-{seed}")
-    ops = target.gen_ops(rng, impl, seed)
-    faults = [[rng.randrange(len(ops)), rng.randint(1, MAX_STATEMENT)]] if rng.random() < 0.5 else []
-    return Case(getattr(target, "name", type(target).__name__), impl, seed, ops, [], faults)
+REDRAWS = 20  # must 의 작업이 들 때까지 작업 목록을 다시 뽑는 횟수
+
+
+def make_case(target, impl: str, seed: int, only: set[str] | None = None, must: set[str] | None = None) -> Case:
+    name = getattr(target, "name", type(target).__name__)
+    for k in range(REDRAWS if must else 1):
+        # k = 0 은 예전과 같은 난수라 must 가 없으면 사례가 바뀌지 않는다
+        rng = Random(f"case-{seed}" if k == 0 else f"case-{seed}-{k}")
+        ops = target.gen_ops(rng, impl, seed, only) if only is not None else target.gen_ops(rng, impl, seed)
+        if ops and (not must or any(op["op"] in must for op in ops)):
+            faults = [[rng.randrange(len(ops)), rng.randint(1, MAX_STATEMENT)]] if rng.random() < 0.5 else []
+            return Case(name, impl, seed, ops, [], faults)
+    return Case(name, impl, seed, [], [], [])
 
 
 def _chooser(case: Case):
@@ -150,14 +158,21 @@ def classify(target, known: list[dict], case: Case, invariant: str) -> tuple[str
     return ("known", hit["id"]) if hit else ("new", None)
 
 
-async def explore(target, engine: AsyncEngine, impl: str, seed: int, runs: int, out_dir: Path) -> dict:
-    """시드 seed 부터 runs 개를 돌리고 보고서 내용을 돌려준다. 사례는 찾는 즉시 out_dir 에 쓴다."""
+async def explore(target, engine: AsyncEngine, impl: str, seed: int, runs: int, out_dir: Path,
+                  only: set[str] | None = None, must: set[str] | None = None) -> dict:
+    """시드 seed 부터 runs 개를 돌리고 보고서 내용을 돌려준다. 사례는 찾는 즉시 out_dir 에 쓴다.
+
+    only 는 쓸 작업 이름, must 는 사례마다 하나는 들어야 하는 작업 이름이다(구현 계획 4-1)."""
     known = load_known(getattr(target, "name", type(target).__name__))
     stats: dict[str, Counter] = {}
     found: dict[tuple, dict] = {}
     overlaps: Counter = Counter()
+    skipped = 0
     for s in range(seed, seed + runs):
-        case = make_case(target, impl, s)
+        case = make_case(target, impl, s, only, must)
+        if not case.ops:
+            skipped += 1
+            continue
         broken: dict[str, tuple[Case, str, Path]] = {}  # 불변식마다 처음 깨진 순서만 줄인다
         for ordered in _orders(case):
             out = await run_case(target, engine, ordered)
@@ -192,7 +207,8 @@ async def explore(target, engine: AsyncEngine, impl: str, seed: int, runs: int, 
     never_ok = sorted(name for name, c in stats.items() if not c["ok"])
     pairs = {f"{a} + {b}": overlaps[a, b] for a, b in combinations_with_replacement(sorted(stats), 2)}
     return {
-        "target": getattr(target, "name", type(target).__name__), "impl": impl, "seed": seed, "runs": runs, "executions": runs * ORDERS,
+        "target": getattr(target, "name", type(target).__name__), "impl": impl, "seed": seed, "runs": runs, "executions": (runs - skipped) * ORDERS,
+        "only": sorted(only or ()), "must": sorted(must or ()), "skipped": skipped,
         "ops": {name: {"run": c.total(), **{k: c[k] for k in ("ok", "rejected", "killed", "error")}}
                 for name, c in sorted(stats.items())},
         "overlaps": {pair: n for pair, n in pairs.items() if n},

@@ -1,4 +1,5 @@
 """사례 만들기 · 실행 · 줄이기와 알려진 위험(구현 계획 1-2 harness/explore.py · known.py)."""
+import hashlib
 import json
 from dataclasses import asdict, replace
 
@@ -129,3 +130,65 @@ def test_any_difference_is_a_new_violation(case, invariant):
 def test_only_successful_overlaps_are_counted(schedule, second, pairs):
     case = Case("fake", "atomic", 1, [NOISE, {"op": "like"}])
     assert overlapped(case, Outcome([], schedule, [Result("ok"), Result(second)])) == pairs
+
+
+def test_make_case_with_only_makes_just_those_ops():
+    target = load_target("newsfeed")
+    only = {"approve", "follow"}
+    cases = [make_case(target, "fanout", seed, only=only) for seed in range(30)]
+    assert {op["op"] for c in cases for op in c.ops} <= only
+
+
+# 묶음 2 이전 코드(4e54fbf)로 시드 0 ~ 49 의 사례를 만들어 구한 값. only · must 없이는 사례가 바뀌지 않아야 한다
+OLD_CASES = {"fanout": "4f5f840f725f98b9c5362b7da65b568830c75728b3aaa1ea42628235f46473fe",
+             "live_rank": "71b1d5c0e8d51f1302c87f358629de048bcb42d590441c9f30966694c0cfc8b0"}
+
+
+@pytest.mark.parametrize("impl", OLD_CASES)
+def test_make_case_without_must_is_same_as_before(impl):
+    target = load_target("newsfeed")
+    dump = json.dumps([asdict(make_case(target, impl, s)) for s in range(50)], sort_keys=True)
+    assert hashlib.sha256(dump.encode()).hexdigest() == OLD_CASES[impl]
+
+
+def test_make_case_with_must_always_has_the_must_op():
+    target = load_target("newsfeed")
+    cases = [make_case(target, "fanout", s, must={"approve"}) for s in range(30)]
+    assert all(any(op["op"] == "approve" for op in c.ops) for c in cases if c.ops)
+    assert sum(bool(c.ops) for c in cases) > 20  # 다시 뽑으면 대부분 얻는다
+
+
+def test_make_case_with_must_keeps_seed_and_only():
+    target = load_target("newsfeed")
+    only = {"approve", "follow"}
+    case = make_case(target, "fanout", 7, only=only, must={"approve"})
+    assert {op["op"] for op in case.ops} <= only and case.seed == 7
+
+
+def test_make_case_with_empty_only_has_no_ops():
+    assert make_case(load_target("newsfeed"), "fanout", 1, only=set()).ops == []
+
+
+def test_make_case_has_no_ops_when_must_op_cannot_be_drawn():
+    assert make_case(load_target("newsfeed"), "fanout", 1, only={"follow"}, must={"approve"}).ops == []
+
+
+async def test_explore_skips_cases_that_have_no_ops(engine, fake_target, fake, tmp_path):
+    runs = 5
+    report = await explore_mod.explore(fake_target, engine, "atomic", 1, runs, tmp_path / "out",
+                                       only={"noise"}, must={"bump"})  # bump 는 뽑을 수 없다
+    # 보고서 키 이름은 계약에 없어 only · must · skipped 로 가정했다
+    assert (sorted(report["only"]), sorted(report["must"]), report["skipped"]) == (["noise"], ["bump"], runs)
+    assert report["executions"] == 0
+
+
+async def test_explore_counts_only_executed_cases(monkeypatch, engine, fake_target, fake, tmp_path):
+    real = make_case
+
+    def half_empty(target, impl, seed, only=None, must=None):
+        case = real(target, impl, seed, only=only, must=must)
+        return replace(case, ops=[]) if seed % 2 == 0 else case  # 짝수 시드는 뽑지 못한 사례
+    monkeypatch.setattr(explore_mod, "make_case", half_empty)
+    report = await explore_mod.explore(fake_target, engine, "atomic", 1, 6, tmp_path / "out",
+                                       only={"bump", "noise"}, must={"bump"})
+    assert (report["skipped"], report["executions"]) == (3, 3 * explore_mod.ORDERS)

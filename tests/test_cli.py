@@ -112,10 +112,10 @@ def test_found_case_survives_a_later_failure(target, explore, fail_at):
     assert Case.load(cases[0]).ops == [{"op": "noise"}, {"op": "noise"}]
 
 
-def harness(*args, python=(), **env):
+def harness(*args, python=(), timeout=60, **env):
     return subprocess.run([sys.executable, *python, "-m", "harness", *map(str, args)], cwd=REPO,
                           env={**os.environ, "PYTHONUTF8": "1", **env}, capture_output=True, encoding="utf-8",
-                          timeout=60)
+                          timeout=timeout)
 
 
 @pytest.mark.parametrize("impl, python, env", [
@@ -143,3 +143,41 @@ def test_replay_exit_code(tmp_path, ops, code, said):
     r = harness("replay", path)
     assert r.returncode == code, r.stderr
     assert said in r.stdout
+
+
+def _footprint_files():
+    return set(REPO.glob("reports/*/footprint.json"))
+
+
+def test_footprint_command_lists_tables_per_op():
+    before = _footprint_files()
+    r = harness("footprint", "--target", "newsfeed", "--impl", "fanout", timeout=600)
+    assert r.returncode == 0, r.stderr
+    [row] = [x for x in r.stdout.splitlines() if x.startswith("| create_post |")]
+    assert "feed_items" in row
+    assert _footprint_files() - before  # reports/<시각>/footprint.json 이 새로 생긴다
+
+
+def _partners_of(stdout, op):
+    """「### <op> 의 짝」 절의 줄들."""
+    lines = stdout.splitlines()
+    start = lines.index(f"### {op} 의 짝") + 1
+    end = next((i for i in range(start, len(lines)) if lines[i].startswith("#")), len(lines))
+    return lines[start:end]
+
+
+def test_changed_report_names_the_partners():
+    r = harness("changed", "--target", "newsfeed", "--impl", "fanout", "--ops", "approve", "--runs", 2, timeout=900)
+    assert r.returncode in (0, 1), r.stderr
+    assert any(x.startswith("- create_post:") for x in _partners_of(r.stdout, "approve"))
+
+
+def test_changed_strips_spaces_around_op_names():
+    r = harness("changed", "--target", "newsfeed", "--impl", "fanout", "--ops", " approve ", "--runs", 1, timeout=900)
+    assert r.returncode in (0, 1), r.stderr
+    assert _partners_of(r.stdout, "approve")
+
+
+def test_changed_with_empty_ops_is_2_not_pass():
+    r = harness("changed", "--target", "newsfeed", "--impl", "fanout", "--ops", "", "--runs", 1)
+    assert r.returncode == 2, r.stderr
