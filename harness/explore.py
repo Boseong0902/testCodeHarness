@@ -114,15 +114,20 @@ async def minimize(target, engine: AsyncEngine, case: Case, invariant: str) -> C
     if out is None:
         raise NotReproduced(f"다시 돌리니 {invariant} 위반이 나오지 않는다")
     case = replace(case, schedule=out.schedule)
-    for part in ("ops", "faults", "schedule"):
-        shrunk = True
-        while shrunk:
-            shrunk = False
-            for i in reversed(range(len(getattr(case, part)))):
-                smaller = _smaller(case, part, i)
-                # 빈 순서는 「시드로 고른다」는 뜻이라 하나는 남긴다
-                if smaller.ops and smaller.schedule and await run(smaller):
-                    case, shrunk = smaller, True
+    changed = True
+    while changed:  # 순서를 줄이고 나면 앞에서 못 뺀 작업이 빠지기도 해서, 줄지 않을 때까지 다시 돈다
+        changed = False
+        for part in ("ops", "faults", "schedule"):
+            shrunk = True
+            while shrunk:
+                shrunk = False
+                for i in reversed(range(len(getattr(case, part)))):
+                    smaller = _smaller(case, part, i)
+                    if part == "ops" and smaller.ops and not smaller.schedule:
+                        smaller = replace(smaller, schedule=[0])  # 하나 남은 차례가 뺀 작업 것이었으면 남은 작업에 준다
+                    # 빈 순서는 「시드로 고른다」는 뜻이라 하나는 남긴다
+                    if smaller.ops and smaller.schedule and await run(smaller):
+                        case, shrunk, changed = smaller, True, True
     if await run(case) is None:
         raise NotReproduced(f"최소화한 사례에서 {invariant} 위반이 다시 나오지 않는다")
     return case

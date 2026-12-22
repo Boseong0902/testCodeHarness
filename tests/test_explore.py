@@ -4,7 +4,8 @@ from dataclasses import asdict, replace
 
 import pytest
 
-from harness.explore import Case, Outcome, make_case, minimize, overlapped, run_case
+import harness.explore as explore_mod
+from harness.explore import Case, Outcome, Violation, make_case, minimize, overlapped, run_case
 from harness.known import find_known
 from harness.schedule import Result
 from harness.target import load_target
@@ -66,6 +67,31 @@ async def test_minimize_keeps_the_fault_that_causes_it(engine, fake):
     case = Case("fake", "racy", 1, [NOISE, {"op": "half"}], [0, 1, 1, 0, 1], [[0, 1], [1, 3]])
     small = await minimize(fake, engine, case, "HALF")
     assert (small.ops, small.faults) == ([{"op": "half"}], [[0, 3]])
+
+
+async def test_minimize_retries_ops_after_schedule_shrinks(monkeypatch):
+    # x 는 순서가 길 때만 필요하다. 순서를 줄인 뒤 다시 돌아야 x 가 빠진다. 순서는 뒤에서부터 줄어 [0] 이 남는다
+    async def fake_run(target, engine, c):
+        names = [op["op"] for op in c.ops]
+        hit = {"a", "b"} <= set(names) and ("x" in names or len(c.schedule) <= 2)
+        return Outcome([Violation("V", "")] if hit else [], list(c.schedule), [])
+
+    monkeypatch.setattr(explore_mod, "run_case", fake_run)
+    case = Case("fake", "racy", 1, [{"op": "a"}, {"op": "x"}, {"op": "b"}], [0, 1, 2, 0])
+    small = await minimize(None, None, case, "V")
+    assert [op["op"] for op in small.ops] == ["a", "b"]
+
+
+async def test_minimize_drops_op_that_held_the_last_turn(monkeypatch):
+    # 하나 남은 차례가 상관없는 x 의 것이어도 x 를 뺄 수 있어야 한다
+    async def fake_run(target, engine, c):
+        hit = {"a", "b"} <= {op["op"] for op in c.ops}
+        return Outcome([Violation("V", "")] if hit else [], list(c.schedule), [])
+
+    monkeypatch.setattr(explore_mod, "run_case", fake_run)
+    case = Case("fake", "racy", 1, [{"op": "a"}, {"op": "x"}, {"op": "b"}], [1])
+    small = await minimize(None, None, case, "V")
+    assert [op["op"] for op in small.ops] == ["a", "b"]
 
 
 KILLED = replace(Case("newsfeed", "fanout", 1, [{"op": "approve"}, {"op": "create_post"}]), faults=[[0, 1]])
