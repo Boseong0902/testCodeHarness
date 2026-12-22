@@ -19,7 +19,7 @@
 
 ### 다른 PC 에서 이어받기
 
-1. 코드: 묶음 1 · 2 의 커밋은 이 PC 의 로컬 `main` 에만 있었다. 원격 `origin/main` 은 다른 에이전트의 커밋 10개로 갈라져 있다(아래 「원격 저장소」). 원격에서 받는 경우, 이 로컬 `main` 을 어느 브랜치로 올렸는지 사용자에게 묻는다. `origin/main` 을 받으면 묶음 2 가 없는 다른 역사다.
+1. 코드: 묶음 1 · 2 의 커밋은 이 PC 의 로컬 `main` 에만 있었다. 원격 `origin/main` 은 다른 에이전트의 커밋 10개로 갈라져 있다(아래 「원격 저장소」). 이 로컬 `main` 은 원격의 `local-main` 브랜치로 올렸다(2026-12-22, 사용자 결정). 다른 PC 에서는 `git clone -b local-main <저장소>` 로 받는다. `origin/main` 을 받으면 묶음 2 가 없는 다른 역사다. 이 PC 에서 이어 갈 때는 로컬 `main` 에서 작업하고 `git push origin main:local-main` 으로 올린다.
    이 역사가 맞는지는 `git log --oneline` 맨 위에서 본다. 「Merge branch 'feat/footprint': 발자국으로 짝을 골라 좁혀서 탐색」이 있어야 한다.
 2. 환경: `docs/프로젝트 설명서.md` 4절대로 Docker · uv · `.env` 를 갖추고 `docker compose up -d --wait` 뒤 `PYTHONUTF8=1 uv run pytest` 로 95개 통과를 본다(약 7분). Windows 에서 Docker Desktop 이 꺼져 있으면 먼저 켠다.
 3. 맥락: 설명서 8절이 묶음마다 검증 방식 · 합격 기준 · 결과를 모았다. 숫자의 근거는 `docs/구현 노트.md` 와 `docs/테스트 노트.md` 다. 계약은 `docs/구현 계획.md` 다.
