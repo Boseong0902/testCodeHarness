@@ -110,10 +110,17 @@ def _candidates(world: World, posts: dict[int, Post]) -> dict[str, tuple[list[di
     }
 
 
-def gen_ops(rng: Random, impl: str, seed: int) -> list[dict]:
+def op_names(impl: str) -> list[str]:
+    world = make_world(0)
+    return [*_candidates(world, dict(world.posts)), "reconcile_like_counts", *(["tick"] if impl == "live_rank" else [])]
+
+
+def gen_ops(rng: Random, impl: str, seed: int, only: set[str] | None = None) -> list[dict]:
     world = make_world(seed)
     posts = dict(world.posts)
-    kinds = [*_candidates(world, posts), "reconcile_like_counts", *(["tick"] if impl == "live_rank" else [])]
+    kinds = [k for k in op_names(impl) if only is None or k in only]
+    if not kinds:
+        return []
     # 동호회가 다르면 같은 행을 거의 건드리지 않아 겹쳐도 볼 것이 없다. 사례마다 하나를 골라 작업을 모은다
     club = rng.choice(CLUBS)
 
