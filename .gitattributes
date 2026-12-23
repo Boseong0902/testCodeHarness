@@ -1,0 +1,2 @@
+# CRLF 로 받으면 sh 가 훅을 못 돌린다
+.githooks/* text eol=lf
