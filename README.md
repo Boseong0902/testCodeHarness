@@ -11,7 +11,7 @@ uv sync
 
 export PYTHONUTF8=1             # Windows 콘솔
 uv run python -m harness explore --target newsfeed --impl fanout --runs 200 --seed 1
-uv run python -m harness replay targets/newsfeed/cases/create_post-approve-I1.json
+uv run python -m harness replay targets/newsfeed/cases/approve-create_post-I1.json
 ```
 
 사례마다 순서 3가지로 돌린다. 시드 200개(600번 실행)에 8 ~ 15분 걸린다. 사례 파일 이름은 `case-<시드>-<불변식>.json` 이고 찾는 즉시 쓴다.
