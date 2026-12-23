@@ -4,7 +4,13 @@
 
 ## 0-0. 지금 (2026-12-23)
 
-묶음 3 `feat/changed` 를 마치고 로컬 `main` 에 머지했고 원격 `local-main` 으로 올렸다. 묶음 4 `feat/skills` 는 열지 않았다.
+묶음 4 `feat/skills` 를 마치고 로컬 `main` 에 머지했고 원격 `local-main` 으로 올렸다. 계획한 묶음은 모두 끝났다.
+
+- 묶음 4: `.claude/hooks/guard_baseline.py`(PreToolUse 훅)가 AI 세션이 기준 파일(`invariants.md` · `known.json` · `cases/`)과 훅 배선을 고치거나, `pin` 하거나, 커밋 훅을 건너뛰는 것을 막는다. `.githooks/pre-commit` 은 사람이 `git config core.hooksPath .githooks` 로 켠다. 스킬 `.claude/skills/check-change/` 가 diff → 탐색 → 원인 설명 → 불변식 초안을 `reports/` 에 쓴다. 합격 판정은 `docs/구현 노트.md` 「묶음 4」 7절에 있다.
+- 훅이 켜진 세션(이 저장소 폴더에서 연 Claude)은 기준 파일 · `.claude/hooks` · `.claude/settings.json` · `.githooks` 를 고치지 못한다. 고쳐야 하면 사람이 하거나 훅 밖의 세션에서 하고, 커밋은 `BASELINE_OK=1` 로 한다.
+- 시험 231개가 모두 통과한다.
+
+아래는 묶음 3 때의 기록이다.
 
 - `changed --since <커밋>`: git diff 에서 바뀐 작업을 골라 좁혀서 탐색한다. pytest 에서는 `harness.api.check_changed`. `pin` 으로 찾은 사례를 `targets/<대상>/cases/` 에 고정한다(이름은 작업 이름순).
 - 합격 판정(구현 계획 5-3): 고르기 17 / 17, 끝에서 끝까지 합격(13분), 고정된 사례 6개 통과, 「규칙 없음」 틀린 칸 없음. 근거는 `docs/구현 노트.md` 「묶음 3」 8절, 설명서 8절.
@@ -15,17 +21,17 @@
 ### 바로 할 일
 
 1. 사람: 새 위반 다섯 쌍(과 위의 세 작업 위반)을 대상에서 고칠지 받아들일지 정한다. 받아들이면 이유와 함께 `known.json` 에 적는다. AI 가 마음대로 넣지 않는다.
-2. 묶음 4 `feat/skills`: AI 스킬(diff → 탐색 → 원인 설명 → 불변식 초안), 기준 파일(불변식 · `known.json` · 고정 사례) 보호 훅, 언제 돌릴지(커밋 전 · CI). 계약과 합격 기준을 먼저 `docs/구현 계획.md` 6절로 쓴다.
-3. 원인 확정: `[leave, approve, follow]` 사례를 재생하고 대상 `app/writes.py` 와 대조한다.
+2. 묶음 4: 끝났다(2026-12-23). 커밋 전 검사를 켤지(`core.hooksPath`)는 사람이 정한다.
+3. 원인 확정: `[leave, approve, follow]` 는 묶음 4 판정에서 코드 근거까지 설명했다(구현 노트 「묶음 4」 7절의 4). 우편함 행을 직접 보는 확인은 남았다.
 
 ### 다른 PC 에서 이어받기
 
 1. 코드: 묶음 1 · 2 의 커밋은 이 PC 의 로컬 `main` 에만 있었다. 원격 `origin/main` 은 다른 에이전트의 커밋 10개로 갈라져 있다(아래 「원격 저장소」). 이 로컬 `main` 은 원격의 `local-main` 브랜치로 올렸다(2026-12-22, 사용자 결정). 다른 PC 에서는 `git clone -b local-main <저장소>` 로 받는다. `origin/main` 을 받으면 묶음 2 가 없는 다른 역사다. 이 PC 에서 이어 갈 때는 로컬 `main` 에서 작업하고 `git push origin main:local-main` 으로 올린다.
    이 역사가 맞는지는 `git log --oneline` 맨 위에서 본다. 「Merge branch 'feat/footprint': 발자국으로 짝을 골라 좁혀서 탐색」이 있어야 한다.
-2. 환경: `docs/프로젝트 설명서.md` 4절대로 Docker · uv · `.env` 를 갖추고 `docker compose up -d --wait` 뒤 `PYTHONUTF8=1 uv run pytest` 로 170개 통과를 본다(약 5 ~ 7분). Windows 에서 Docker Desktop 이 꺼져 있으면 먼저 켠다.
+2. 환경: `docs/프로젝트 설명서.md` 4절대로 Docker · uv · `.env` 를 갖추고 `docker compose up -d --wait` 뒤 `PYTHONUTF8=1 uv run pytest` 로 231개 통과를 본다(약 5 ~ 7분). Windows 에서 Docker Desktop 이 꺼져 있으면 먼저 켠다.
 3. 맥락: 설명서 8절이 묶음마다 검증 방식 · 합격 기준 · 결과를 모았다. 숫자의 근거는 `docs/구현 노트.md` 와 `docs/테스트 노트.md` 다. 계약은 `docs/구현 계획.md` 다.
 4. 판정 결과 파일(`reports/`)은 git 에 없다. 필요하면 설명서 8절 끝의 명령으로 다시 만든다(묶음 2 약 3시간, 묶음 3 약 13분, 백그라운드로 돌린다).
-5. 다음 작업은 위 「바로 할 일」 2 다. `docs/작업 방식.md` 의 한 바퀴 루프(구현 → 리뷰 → 반영)를 따른다.
+5. 계획한 묶음은 모두 끝났다. 새 일을 열면 `docs/작업 방식.md` 의 한 바퀴 루프(구현 → 리뷰 → 반영)를 따른다.
 
 ### 원격 저장소
 
