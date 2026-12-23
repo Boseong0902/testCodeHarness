@@ -24,6 +24,14 @@ sys.path.append(str(NEWSFEED_PATH))
 name = "newsfeed"
 impls = ["fanout", "live_rank"]
 report_only = ("I3",)
+repo = NEWSFEED_PATH
+# check 가 읽는 테이블. I1 은 naive 와 두 구현체의 피드가 읽는 것을 모두 넣는다. I4 는 테이블이 아니라 오류를 본다
+watched = {
+    "I1": ("club_members", "fanout_pull_clubs", "fanout_pull_users", "feed_items", "feed_rank_live",
+           "feed_rank_live_clock", "follows", "likes", "post_counters", "posts", "users"),
+    "I2": ("likes", "post_counters", "posts"),
+    "I3": ("posts",),
+}
 not_checked = (
     "서로 다른 동호회에 걸친 겹침(드물게만 본다). 작업을 사례마다 동호회 하나로 모은다",
     "끌어오기로 분류된 동호회 · 사용자(fanout 의 하이브리드 경로). 작은 세계는 모두 우편함에 넣는다",
@@ -113,6 +121,11 @@ def _candidates(world: World, posts: dict[int, Post]) -> dict[str, tuple[list[di
 def op_names(impl: str) -> list[str]:
     world = make_world(0)
     return [*_candidates(world, dict(world.posts)), "reconcile_like_counts", *(["tick"] if impl == "live_rank" else [])]
+
+
+def op_function(op: str):
+    # tick 은 앱 함수가 아니라 DB 함수 feed_rank_live_tick() 이다
+    return None if op == "tick" else getattr(writes, op)
 
 
 def gen_ops(rng: Random, impl: str, seed: int, only: set[str] | None = None) -> list[dict]:
