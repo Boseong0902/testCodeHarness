@@ -13,7 +13,9 @@ if TYPE_CHECKING:
 class Target(Protocol):
     """대상이 갖출 것. 작업 dict 는 작업 이름을 "op" 에 담는다."""
     impls: list[str]
-    # 없어도 되는 것: name(없으면 클래스 이름), report_only(실패로 세지 않는 불변식), not_checked(보고서에 적을 빈틈)
+    # 없어도 되는 것: name(없으면 클래스 이름), report_only(실패로 세지 않는 불변식), not_checked(보고서에 적을 빈틈),
+    # op_function(name) -> Callable | None(작업을 구현한 함수. 없으면 diff 로 그 작업을 고를 수 없다),
+    # repo: Path(diff 를 뽑을 대상 저장소 안의 폴더), watched: dict[str, tuple[str, ...]](불변식마다 보는 테이블)
 
     def op_names(self, impl: str) -> list[str]: ...
     # only 가 있으면 그 이름의 작업만 만든다. 만들 수 없으면 빈 목록이다
