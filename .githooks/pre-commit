@@ -1,0 +1,3 @@
+#!/bin/sh
+# 기준 파일이 든 커밋을 막는다. 사람이 확인했으면 BASELINE_OK=1 git commit
+exec uv run --no-project python "$(git rev-parse --show-toplevel)/.claude/hooks/guard_baseline.py" --staged
