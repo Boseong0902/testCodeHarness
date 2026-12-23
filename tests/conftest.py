@@ -45,6 +45,12 @@ class FakeTarget:
     impls = ["racy", "atomic", "always", "flaky", "mixed"]
     checks = 0
     fail_at_check = None  # 몇 번째 검사에서 하네스 실패를 낼까
+    repo = None  # diff 를 뽑을 폴더. --since 시험이 정한다
+    functions = {}  # 작업 이름 -> 그 작업을 구현한 함수. --since 시험이 정한다
+    watched = {"LOST": ("tch_test",), "HALF": ("tch_test",)}
+
+    def op_function(self, name):
+        return self.functions.get(name)
 
     def op_names(self, impl):
         return ["bump", "noise", "fail", "half", "locked"]
