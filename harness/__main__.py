@@ -16,11 +16,13 @@ try:
         markdown,
         out_dir,
         run_changed,
+        unseen,
     )
     from harness.db import make_engine
-    from harness.explore import Case, explore, run_case
+    from harness.explore import Case, Finds, explore, run_case
     from harness.footprint import record_all, related
     from harness.known import TARGETS
+    from harness.sweep import Sweep
     from harness.target import load_target
 except Exception:  # 의존성이 없을 때 파이썬 기본 종료 코드 1(새 위반)로 보이지 않게 한다
     traceback.print_exc()
@@ -33,7 +35,7 @@ def _target(args):
 
 async def _footprint(args) -> int:
     target = _target(args)
-    engine = make_engine()
+    engine = make_engine(target)
     try:
         fps = await record_all(target, engine, args.impl)
     finally:
@@ -57,7 +59,7 @@ def _write(out: Path, report: dict, text: str) -> None:
 async def _explore(args) -> int:
     target = _target(args)
     out = out_dir(args.out)
-    engine = make_engine()
+    engine = make_engine(target)
     try:
         report = await explore(target, engine, args.impl, args.seed, args.runs, out)
     finally:
@@ -72,9 +74,11 @@ async def _explore(args) -> int:
 async def _changed(args) -> int:
     ops = None if args.ops is None else args.ops.split(",")
     report, text, out = await run_changed(args.target, args.impl, ops=ops, since=args.since,
-                                          runs=args.runs, seed=args.seed, out=args.out)
+                                          runs=args.runs, seed=args.seed, out=args.out, jobs=args.jobs)
     print(text)
     print(f"보고서: {out}")
+    if not report["ops_changed"] and unseen(report):
+        return 4  # 바뀐 코드가 있는데 하나도 보지 못했다. 0(새 위반 없음)과 섞이면 통과로 읽힌다
     return int(bool(failing(report)))
 
 
@@ -82,7 +86,7 @@ async def _pin(args) -> int:
     source = Path(args.case)
     case = Case.load(source)
     target = load_target(case.target)
-    engine = make_engine()
+    engine = make_engine(target)
     try:
         outcome = await run_case(target, engine, case)
     finally:
@@ -108,9 +112,11 @@ async def _pin(args) -> int:
 async def _replay(args) -> int:
     case = Case.load(Path(args.case))
     target = load_target(case.target)
-    engine = make_engine()
+    engine = make_engine(target)
     try:
         outcome = await run_case(target, engine, case)
+        sweep = await Sweep.create(target, case.impl, Finds(target, engine, Path(args.case).parent))
+        suspects = await sweep.recheck(case)
     finally:
         await engine.dispose()
     print(f"순서: {outcome.schedule}")
@@ -120,7 +126,9 @@ async def _replay(args) -> int:
     undecided = getattr(target, "report_only", ())
     for v in outcome.violations:
         print(f"{STATUS['undecided'] if v.invariant in undecided else '위반'} {v.invariant}: {v.detail}")
-    if not outcome.violations:
+    for line in suspects:
+        print(f"{STATUS['undecided']} {line}")
+    if not outcome.violations and not suspects:
         print("위반 없음")
     return int(any(v.invariant not in undecided for v in outcome.violations))
 
@@ -144,6 +152,7 @@ def main() -> int:
     p.add_argument("--runs", type=int, default=200)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--out", default="reports")
+    p.add_argument("--jobs", type=int, default=1, help="나란히 돌릴 프로세스 수. 프로세스마다 시험 DB 를 복사해 쓴다")
     p.set_defaults(run=_changed)
     p = sub.add_parser("footprint")
     p.add_argument("--target", required=True)
@@ -159,6 +168,8 @@ def main() -> int:
     args = parser.parse_args()
     if getattr(args, "runs", 1) < 1:
         parser.error("--runs 는 1 이상이다")  # 0번 돌리고 통과로 세지 않는다
+    if getattr(args, "jobs", 1) < 1:
+        parser.error("--jobs 는 1 이상이다")
     try:
         return asyncio.run(args.run(args))
     except Exception:  # 실행 실패가 파이썬 기본 종료 코드 1(새 위반)로 보이지 않게 한다

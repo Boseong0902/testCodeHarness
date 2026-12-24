@@ -109,7 +109,7 @@ class FakeTarget:
         if impl == "mixed":
             return [Violation("MIX", "")] if case.seed % 2 or results[0].status == "killed" else []
         done = Counter(op["row"] for op, r in zip(case.ops, results, strict=True)
-                       if op["op"] == "bump" and r.status == "ok")
+                       if op["op"] == "bump" and r.committed)
         async with engine.connect() as conn:
             rows = (await conn.execute(text("SELECT id, n, a, b FROM tch_test ORDER BY id"))).all()
         found = [Violation("LOST", f"{r.id}: {r.n} != {done[r.id]}") for r in rows if r.n != done[r.id]]

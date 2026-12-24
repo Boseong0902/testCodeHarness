@@ -1,6 +1,7 @@
 """발자국 기록과 짝 고르기(구현 계획 4-1 harness/footprint.py)."""
 import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from harness.footprint import Footprint, _roots, partners, record, record_all, related
 from harness.target import load_target
@@ -184,3 +185,23 @@ def test_approve_is_paired_with_create_post(newsfeed_fps):
 
 def test_reconcile_like_counts_is_paired_with_like_and_unlike(newsfeed_fps):
     assert {"like", "unlike"} <= set(partners(newsfeed_fps, {"reconcile_like_counts"}))
+
+
+async def test_record_counts_the_statements_of_an_op_with_commits(engine, fake, fake_target):
+    assert (await record(fake_target, engine, "atomic", "half")).steps == 4  # 끊을 자리를 고르는 길이
+
+
+async def test_roots_drop_the_schema_that_is_in_the_search_path(engine):
+    async with engine.begin() as conn:
+        await conn.execute(text("DROP SCHEMA IF EXISTS tch_schema CASCADE"))
+        await conn.execute(text("CREATE SCHEMA tch_schema"))
+        await conn.execute(text("CREATE TABLE tch_schema.tch_t (id int)"))
+    found = create_async_engine(engine.url, connect_args={"server_settings": {"search_path": "tch_schema,public"}})
+    try:
+        # 발자국의 계획은 「tch_schema.tch_t」 를, regclass::text 는 search_path 에 있으면 「tch_t」 를 낸다
+        assert await _roots(found, {"tch_schema.tch_t"}) == {"tch_schema.tch_t": "tch_t"}
+        assert await _roots(engine, {"tch_schema.tch_t"}) == {"tch_schema.tch_t": "tch_schema.tch_t"}
+    finally:
+        await found.dispose()
+        async with engine.begin() as conn:
+            await conn.execute(text("DROP SCHEMA tch_schema CASCADE"))

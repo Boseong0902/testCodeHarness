@@ -1,4 +1,5 @@
 """스케줄러(구현 계획 1-2 harness/schedule.py)."""
+import pytest
 from sqlalchemy import text
 
 from harness.schedule import run_steps
@@ -84,3 +85,68 @@ async def test_rejection_is_not_error(engine, fake):
                                      raises(KeyError("bug")), duplicate], min)
     assert [r.status for r in trace.results] == ["rejected", "rejected", "error", "error"]
     assert "23505" in trace.results[3].detail
+
+
+@pytest.mark.parametrize("fault, status, n", [
+    ((0, 2, "after"), "killed", [1, 0]),  # 커밋은 됐는데 응답을 잃었다. 데이터는 남는다
+    ((0, 1, "after"), "ok", [1, 0]),  # 커밋이 아닌 문장의 after 는 아무 일도 없다
+    ((0, 9, "after"), "ok", [1, 0]),
+])
+async def test_after_fault_cuts_only_after_a_commit(engine, fake, fault, status, n):
+    trace = await run_steps(engine, [adder(1)], min, faults=[fault])
+    assert [r.status for r in trace.results] == [status]
+    assert await rows(engine) == n
+    assert trace.commits == [(0, 2)]
+
+
+async def test_after_fault_stops_the_op_and_keeps_only_what_was_committed(engine, fake):
+    async def twice(conn):
+        for i in (1, 2):
+            await conn.execute(text("UPDATE tch_test SET n = n + 1 WHERE id = :i"), {"i": i})
+            await conn.commit()
+
+    trace = await run_steps(engine, [twice, adder(1)], min, faults=[[0, 2, "after"]])
+    assert [r.status for r in trace.results] == ["killed", "ok"]
+    assert await rows(engine) == [2, 0]
+    assert trace.commits == [(0, 2), (1, 2)]
+
+
+@pytest.mark.parametrize("faults, status, committed", [
+    ([(0, 2)], "killed", False),  # 커밋 앞에서 끊겼다
+    ([(0, 2, "after")], "killed", True),
+    ([(0, 4)], "killed", True),  # 두 번째 커밋 앞이다. 한 번이라도 끝났으면 참이다
+    ([], "ok", True),
+])
+async def test_result_says_whether_a_commit_finished(engine, fake, faults, status, committed):
+    async def twice(conn):
+        for i in (1, 2):
+            await conn.execute(text("UPDATE tch_test SET n = n + 1 WHERE id = :i"), {"i": i})
+            await conn.commit()
+
+    [result] = (await run_steps(engine, [twice], min, faults=faults)).results
+    assert (result.status, result.committed) == (status, committed)
+
+
+async def test_rejected_op_has_not_committed(engine, fake):
+    async def refuse(conn):
+        await conn.execute(text("UPDATE tch_test SET n = n + 1 WHERE id = 1"))
+        raise ValueError("no")
+
+    [result] = (await run_steps(engine, [refuse], min)).results
+    assert (result.status, result.committed) == ("rejected", False)
+
+
+async def test_session_lock_is_gone_right_after_an_after_fault(engine, fake):
+    got = []
+
+    async def holder(conn):
+        await conn.execute(text("SELECT pg_advisory_lock(987654)"))
+        await conn.commit()
+
+    async def taker(conn):
+        got.append((await conn.execute(text("SELECT pg_try_advisory_lock(987654)"))).scalar_one())
+        await conn.execute(text("SELECT pg_advisory_unlock_all()"))
+        await conn.commit()
+
+    trace = await run_steps(engine, [holder, taker], min, faults=[[0, 2, "after"]])
+    assert ([r.status for r in trace.results], got) == (["killed", "ok"], [True])

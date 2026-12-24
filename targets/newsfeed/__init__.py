@@ -231,7 +231,7 @@ async def _feed(conn, impl: str, me: int, as_of) -> list[int]:
 async def check(engine, impl: str, case, results) -> list[Violation]:
     found = []
     drift = {n: p.drift for n, p in make_world(case.seed).posts.items()}
-    reconciled = any(op["op"] == "reconcile_like_counts" and result.status == "ok"
+    reconciled = any(op["op"] == "reconcile_like_counts" and result.committed
                      for op, result in zip(case.ops, results, strict=True))
     # 앱이 새로 뜬 것처럼 비운다. 사례마다 같은 번호를 다시 쓰므로 앞 사례의 글이 남으면 안 된다
     optimized.clear_caches()

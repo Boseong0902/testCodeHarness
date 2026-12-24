@@ -3,9 +3,12 @@ name: tch
 services:
   db:
     image: postgres:15.18
+    # postgres 가 1번 프로세스면, 제한 시간에 걸려 고아가 된 pg_isready 의 종료 코드 2 를 제 자식이 죽은 것으로 보고 전체를 다시 시작한다
+    init: true
+    # fsync=off: 사례마다 표를 비우는데 디스크를 기다리느라 느리다. 잃어도 되는 시험용 DB 라서 끈다
     # deadlock_timeout: 모두 막혔을 때 DB 가 빨리 풀어 주게 한다(기본 1초)
     command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements",
-              "-c", "deadlock_timeout=100ms"]
+              "-c", "deadlock_timeout=100ms", "-c", "fsync=off"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-feed}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?.env 에 POSTGRES_PASSWORD 를 적는다}
@@ -18,7 +21,7 @@ services:
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 3s
-      timeout: 3s
+      timeout: 15s
       retries: 20
 
 volumes:

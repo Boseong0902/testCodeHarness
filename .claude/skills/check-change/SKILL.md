@@ -19,14 +19,15 @@ description: 대상(testNewsFeed)의 코드를 바꾼 뒤, 새 코드가 기존 
 ## 1. 탐색
 
 ```bash
-PYTHONUTF8=1 uv run python -m harness changed --target newsfeed --impl fanout --since HEAD --runs 50
+PYTHONUTF8=1 uv run python -m harness changed --target newsfeed --impl fanout --since HEAD --runs 50 --jobs 4
 ```
 
 - `--since` 는 커밋 하나다(범위 `A..B` 는 안 된다). 그 커밋과 작업 트리의 diff 에서 바뀐 작업을 고른다. 커밋하지 않은 변경은 `HEAD`, 브랜치 전체면 대상 저장소의 `git merge-base HEAD main` 결과를 먼저 뽑아 그 값을 적는다.
-- 빨리 볼 때 `--runs 50`(2 ~ 4분), 꼼꼼히 볼 때 `--runs 200`(약 13분). 10분을 넘길 수 있으면 백그라운드로 돌리고 끝나기를 기다린다. `--seed <수>` 로 시드를 정한다(기본 1).
-- 종료 코드를 적는다: 0 바뀐 작업이 든 새 위반 없음, 1 있음, 2 실행 실패. 2 면 오류를 그대로 알리고 멈춘다.
+- `--runs 50 --jobs 4` 는 바뀐 작업 하나에 1분쯤 걸린다(`approve` 64초). 바뀐 작업이 많을수록 길다. 꼼꼼히 볼 때 `--runs 200`. 10분을 넘길 수 있으면 백그라운드로 돌리고 끝나기를 기다린다. `--seed <수>` 로 시드를 정한다(기본 1).
+- 종료 코드를 적는다: 0 바뀐 작업이 든 새 위반 없음, 1 있음, 2 실행 실패, 4 바뀐 코드에 닿는 작업이 하나도 없음. 2 면 오류를 그대로 알리고 멈춘다. 4 는 통과가 아니다. `unmapped` · `uncovered` 를 알리고, 그 코드를 부르는 작업을 대상에 더해야 한다고 말한다.
 - 출력 끝의 `보고서: <폴더>` 가 이번 보고서다. `reports/<시각>/` 에 `report.md` · `report.json` · 최소 사례 `case-<시드>-<불변식>.json` 이 있다.
-- 「바뀐 작업이 없어 탐색하지 않았다」면 `unmapped` · `no_source` 를 알리고 끝낸다. 검사해서 통과한 것이 아니다.
+- 0 이어도 `uncovered` 와 `undecided` 를 꼭 알린다. 바뀐 코드 일부를 보지 못했거나, 사람이 정해야 할 의심이 있을 수 있다.
+- 「바뀐 작업이 없어 탐색하지 않았다」면 `unmapped` · `uncovered` · `no_source` 를 알리고 끝낸다. 검사해서 통과한 것이 아니다.
 
 `report.json` 의 필드:
 
@@ -34,6 +35,7 @@ PYTHONUTF8=1 uv run python -m harness changed --target newsfeed --impl fanout --
 |---|---|
 | `ops_changed` | diff 로 고른 작업 |
 | `unmapped` / `no_source` | 작업을 고르지 못한 변경 파일 / diff 로 고를 수 없는 작업 |
+| `uncovered` | 작업이 있는 파일에서 바뀌었지만 어느 작업도 닿지 않는 코드 |
 | `violations[]` | `invariant`, `ops`, `fault`(끊기 필요), `count`, `case`(보고서 폴더 안 파일 이름), `status`(`new` · `known` · `undecided`), `known_id`, `has_changed`, `detail`, `first_seed`, `minimize_error` |
 | `no_rules` | `{작업: [테이블]}`. 빈 목록은 없음, 값이 `null` 이면 그 작업의 발자국을 다 보지 못함, 전체가 `null` 이면 대상에 `watched` 가 없음. 바뀐 작업이 없으면 필드가 없다 |
 | `not_checked` | 검사하지 못한 것(바뀐 작업이 없으면 없다) |
@@ -48,7 +50,7 @@ PYTHONUTF8=1 uv run python -m harness replay reports/<보고서 폴더>/<case �
 
 `NEWSFEED_PATH` 를 붙였으면 재생에도 똑같이 붙인다.
 
-사례 파일: `ops`(작업과 인자), `schedule`(작업 번호의 차례, 0부터), `faults`(`[작업 번호, n]` 은 그 작업의 n번째 문장 앞에서 연결을 끊는다, n 은 1부터).
+사례 파일: `ops`(작업과 인자), `schedule`(작업 번호의 차례, 0부터), `faults`(`[작업 번호, n]` 은 그 작업의 n번째 문장 앞에서 연결을 끊는다, n 은 1부터. `[작업 번호, n, "after"]` 는 n번째 문장인 커밋이 끝난 뒤 응답만 잃은 것이다).
 
 재생 출력: `순서: [...]`, 작업마다 `{작업} -> ok | rejected | killed | error`, 끝에 `위반 <불변식>: <내용>` 또는 `위반 없음`.
 
@@ -57,6 +59,18 @@ PYTHONUTF8=1 uv run python -m harness replay reports/<보고서 폴더>/<case �
 원인은 사건 순서(재생 순서 그대로) → 깨진 불변식 → 코드 근거(파일 이름과 문장을 그대로 인용) 순서로 적는다. 기억으로 인용하지 말고 읽은 문장을 옮긴다.
 
 재생이 종료 코드 1 이고 같은 불변식이면 「재현됨」, 아니면 「재현 안 됨」이라고 종료 코드와 함께 적는다. 재현되지 않은 것은 원인이 밝혀졌다고 쓰지 않는다. 추정이면 추정이라고 쓴다.
+
+### 결정 대기(`undecided`) 의심
+
+`SERIAL` · `TWICE` · `RETRY` 는 규칙이 아니라 DB 전체를 견주어 찾은 의심이다. 위와 같이 재생하고 원인을 적는다. 재생하면 종료 코드는 0 이고 「결정 대기 SERIAL: …」 줄이 나오면 재현된 것이다.
+
+| 이름 | 뜻 |
+|---|---|
+| `SERIAL` | 두 작업을 겹쳐 돌린 결과가, 어느 차례로 하나씩 돌린 결과와도 다르다 |
+| `TWICE` | 같은 요청을 차례로 두 번 보내 둘 다 성공했고, 한 번 보낸 것과 다르다 |
+| `RETRY` | 끊긴 뒤 다시 보낸 결과가, 한 번 성공한 것과 다르다 |
+
+마지막에 「고칠 결함으로 보임」 · 「의도한 동작일 수 있음」 가운데 하나와 까닭을 적는다. 정하는 것은 사람이다.
 
 ## 3. 「규칙 없음」 테이블마다 불변식 초안
 

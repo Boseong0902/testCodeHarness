@@ -50,7 +50,8 @@ def test_hunks_take_both_sides_of_a_deletion_only_hunk():
 
 
 def test_hunks_ignore_a_deleted_file():
-    assert hunks(file_diff("gone.py", "@@ -1,2 +0,0 @@", "-x", "-y", new="/dev/null")) == {}
+    # 지운 것도 바뀐 것이다. 옛 경로에 볼 줄 없이 남는다
+    assert hunks(file_diff("gone.py", "@@ -1,2 +0,0 @@", "-x", "-y", new="/dev/null")) == {"gone.py": set()}
 
 
 def test_hunks_do_not_read_an_added_plus_plus_line_as_a_file_header():
@@ -257,3 +258,68 @@ def test_newsfeed_change_in_optimized_is_unmapped(newsfeed_changes):
     _, out = newsfeed_changes
     got = out["got"]["unmapped"]
     assert (got["ops"], got["unmapped"]) == ([], [OPTIMIZED])
+
+
+def test_code_links_a_change_in_another_file_to_the_op(ops_repo):
+    repo, target = ops_repo
+    other = repo / "other.py"
+    other.write_text("def far():\n    return 1\n", encoding="utf-8")
+    diff = file_diff("other.py", "@@ -2 +2 @@", "-    return 0", "+    return 1")
+    name = target.op_names("x")[0]
+    got = changed_ops(target, "x", diff, repo, {name: [(str(other), 1)]})
+    assert (got.ops, got.unmapped) == ([name], [])
+
+
+def test_changed_code_no_op_reaches_is_uncovered(tmp_path):
+    src = tmp_path / "mod.py"
+    src.write_text("def used():\n    return 1\n\n\ndef lonely():\n    return 2\n", encoding="utf-8")
+    spec = importlib.util.spec_from_file_location(f"tch_uncovered_{id(tmp_path)}", src)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    target = SimpleNamespace(op_names=lambda impl: ["used"], op_function=lambda name: mod.used)
+    got = changed_ops(target, "x", file_diff("mod.py", "@@ -6 +6 @@", "-    return 0", "+    return 2"), tmp_path)
+    assert (got.ops, got.uncovered, got.unmapped) == ([], ["mod.py: lonely"], [])
+
+
+USED = "def used():\n    return 1\n"
+
+
+def changed_in_git(tmp_path, before, after, gone_file=None):
+    """used 작업 하나가 든 mod.py 를 before 에서 after 로 바꾼 진짜 diff 의 changed_ops."""
+    src = tmp_path / "mod.py"
+    src.write_text(before, encoding="utf-8")
+    if gone_file:
+        (tmp_path / gone_file).write_text("x = 1\n", encoding="utf-8")
+    commit_all(tmp_path)
+    src.write_text(after, encoding="utf-8")
+    if gone_file:
+        (tmp_path / gone_file).unlink()
+    spec = importlib.util.spec_from_file_location(f"tch_git_{id(tmp_path)}", src)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    target = SimpleNamespace(op_names=lambda impl: ["used"], op_function=lambda name: mod.used)
+    return changed_ops(target, "x", git(tmp_path, "diff", "--unified=0"), tmp_path)
+
+
+def test_changed_unnamed_statement_is_uncovered(tmp_path):
+    before = USED + '\n\nCONFIG = {}\nCONFIG["a"] = 4\n'
+    got = changed_in_git(tmp_path, before, before.replace("= 4", "= 5"))
+    assert (got.ops, got.uncovered) == ([], ["mod.py: 6번째 줄"])
+
+
+def test_deleted_function_away_from_any_node_is_uncovered(tmp_path):
+    other = "\n\n\ndef other():\n    return 3\n"
+    got = changed_in_git(tmp_path, USED + "\n\ndef gone():\n    return 2\n" + other, USED + "\n\n" + other)
+    assert (got.ops, got.uncovered) == ([], ["mod.py: 4번째 줄 뒤에서 지운 코드"])
+
+
+def test_deleted_file_is_unmapped(tmp_path):
+    got = changed_in_git(tmp_path, USED, USED, gone_file="helper.py")
+    assert (got.ops, got.unmapped) == ([], ["helper.py"])
+
+
+@pytest.mark.parametrize("removed_line", ["\n", "# 설명\n"])
+def test_deleting_only_a_blank_or_comment_line_is_not_uncovered(tmp_path, removed_line):
+    before = USED + "\n\n" + removed_line + "LONELY = 1\n"
+    got = changed_in_git(tmp_path, before, before.replace(removed_line + "LONELY", "LONELY"))
+    assert got.uncovered == []

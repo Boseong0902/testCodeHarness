@@ -16,10 +16,28 @@ uv run python -m harness replay targets/newsfeed/cases/approve-create_post-I1.js
 
 사례마다 순서 3가지로 돌린다. 시드 200개(600번 실행)에 8 ~ 15분 걸린다. 사례 파일 이름은 `case-<시드>-<불변식>.json` 이고 찾는 즉시 쓴다.
 
-종료 코드: 0 새 위반 없음, 1 새 위반 있음, 2 실행 실패. 알려진 위험은 `targets/newsfeed/known.json` 에 적는다.
+종료 코드: 0 새 위반 없음, 1 새 위반 있음, 2 실행 실패, 4 바뀐 코드에 닿는 작업이 하나도 없음(`changed` 만). 알려진 위험은 `targets/newsfeed/known.json` 에 적는다.
 `replay` 는 알려진 위험과 견주지 않는다. 위반이 재현되면 1 이다(결정 대기만 나오면 0).
 
 실행할 때마다 `feed_harness` 를 비운다. 이름이 `_harness` 로 끝나지 않는 DB 는 비우지 않는다.
+
+## 바뀐 작업 보기
+
+```bash
+uv run python -m harness changed --target newsfeed --impl fanout --since HEAD --runs 50 --jobs 4
+```
+
+`changed` 는 바뀐 작업마다 같은 요청 두 번, 모든 문장에서 끊고 다시 보내기, 짝마다 모든 문장 사이에 끼어들기를 빠짐없이 돌린 뒤 무작위 탐색을 한다. `--jobs N` 은 시험 DB 를 N 개 복사해 나란히 돌린다. 위 명령은 바뀐 작업 하나에 1분쯤 걸린다(`approve` 64초).
+
+사람이 적은 규칙이 없어도, DB 전체를 견주어 아래 셋을 의심으로 적는다.
+
+| 이름 | 뜻 |
+|---|---|
+| `SERIAL` | 두 작업을 겹쳐 돌린 결과가, 어느 차례로 하나씩 돌린 결과와도 다르다 |
+| `TWICE` | 같은 요청을 차례로 두 번 보내 둘 다 성공했고, 한 번 보낸 것과 다르다 |
+| `RETRY` | 끊긴 뒤 다시 보낸 결과가, 한 번 성공한 것과 다르다 |
+
+셋은 「결정 대기」라서 종료 코드에 들어가지 않는다. 종료 코드가 0 이어도 보고서의 「결정 대기」를 읽는다. 하나씩 차례로 돌려도 생기는 잘못은 이 셋으로 보이지 않으므로 사람이 규칙(불변식)을 적어야 한다.
 
 ## 언제 돌리나
 
@@ -46,7 +64,7 @@ def test_changed_code_has_no_new_violation():
     check_changed("newsfeed", "fanout", since=base, runs=50)
 ```
 
-하네스 저장소 폴더에서 돌린다(하네스의 의존성과 DB 를 쓴다). 새 위반이 있으면 시험이 실패하고 사례 파일 경로가 나온다.
+하네스 저장소 폴더에서 돌린다(하네스의 의존성과 DB 를 쓴다). 새 위반이 있으면 시험이 실패하고 사례 파일 경로가 나온다. 바뀐 코드가 있는데 닿는 작업이 하나도 없어도 실패한다(`NotSeen`). 그 코드를 부르는 작업을 대상에 더한다.
 
 ```bash
 PYTHONUTF8=1 uv run python -m pytest ../tset/testNewsFeed/tests/test_overlap.py --noconftest

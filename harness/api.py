@@ -7,11 +7,16 @@ from pathlib import Path
 
 from harness.changes import changed_ops
 from harness.db import make_engine
-from harness.explore import explore
+from harness.explore import summary
 from harness.footprint import partners, record_all
+from harness.parallel import plan, run_all
 from harness.target import load_target
 
 STATUS = {"new": "새 위반", "known": "알려진 위험", "undecided": "결정 대기"}
+
+
+class NotSeen(AssertionError):
+    pass
 
 
 class NewViolation(AssertionError):
@@ -78,6 +83,14 @@ def out_dir(out: str | Path) -> Path:
     return Path(out) / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
 
 
+DOCS = (".md", ".txt", ".rst")
+
+
+def unseen(report: dict) -> list[str]:
+    """바뀌었는데 어느 작업도 닿지 않아 보지 못한 코드. 문서는 뺀다."""
+    return [*(p for p in report.get("unmapped", ()) if not p.lower().endswith(DOCS)), *report.get("uncovered", ())]
+
+
 def _git(cwd: Path, *args: str) -> str:
     # quotepath 를 끄면 한글 경로가 8진 이스케이프 없이 나온다
     done = subprocess.run(["git", "-c", "core.quotepath=false", "-C", str(cwd), *args],
@@ -119,7 +132,7 @@ def _no_rules(target, fps: dict, must: set[str]) -> dict[str, list[str] | None] 
 
 
 async def run_changed(target_name: str, impl: str, *, ops=None, since=None, runs: int = 50, seed: int = 100001,
-                      out: str | Path = "reports") -> tuple[dict, str, Path]:
+                      out: str | Path = "reports", jobs: int = 1) -> tuple[dict, str, Path]:
     """보고서 dict, 마크다운, 보고서 폴더. CLI changed 와 check_changed 가 같이 쓴다."""
     if (ops is None) == (since is None):
         raise ValueError("ops 와 since 중 정확히 하나를 준다")
@@ -127,42 +140,55 @@ async def run_changed(target_name: str, impl: str, *, ops=None, since=None, runs
     path = out_dir(out)
     head: list[str] = []
     picked = {}
-    if since is not None:
-        diff, top = _diff(target, since)
-        changes = changed_ops(target, impl, diff, top)
-        must = set(changes.ops)
-        picked = {"since": since, "unmapped": changes.unmapped, "no_source": changes.no_source}
-        head = [f"# diff 로 고른 작업 ({since} 기준)", "",
-                f"- 고른 작업: {', '.join(changes.ops) or '없음'}",
-                f"- 작업 함수가 없는 파일이라 작업을 고르지 않은 변경(unmapped): {', '.join(changes.unmapped) or '없음'}",
-                f"- diff 로 고를 수 없는 작업(no_source): {', '.join(changes.no_source) or '없음'}", ""]
-    else:
-        must = {name.strip() for name in ops if name.strip()}
-        if not must:
-            raise ValueError("ops 에 바뀐 작업 이름이 없다")
-    unknown = must - set(target.op_names(impl))
-    if unknown:
-        raise ValueError(f"{target_name} / {impl} 의 작업이 아니다: {', '.join(sorted(unknown))}")
-    if not must:  # diff 가 어느 작업도 지나가지 않았다. 실패가 아니다
-        report = {"target": target_name, "impl": impl, "ops_changed": [], **picked, "violations": []}
-        text = "\n".join([*head, "바뀐 작업이 없어 탐색하지 않았다.", ""])
-    else:
-        engine = make_engine()
-        try:
-            fps = await record_all(target, engine, impl)
-            report = await explore(target, engine, impl, seed, runs, path, set(partners(fps, must)), must)
-        finally:
-            await engine.dispose()
-        no_rules = _no_rules(target, fps, must)
-        for v in report["violations"]:
-            v["has_changed"] = bool(must & set(v["ops"]))
-        report = {**report, "ops_changed": sorted(must), **picked, "no_rules": no_rules}
-        rules = (["대상에 watched 가 없어 확인하지 못했다."] if no_rules is None else
-                 [f"- {op}: " + ("발자국을 다 보지 못해 확인하지 못했다" if tables is None else ', '.join(tables) or '없음')
-                  for op, tables in no_rules.items()])
-        head += [f"# 바뀐 작업: {', '.join(sorted(must))}", "", *footprint_lines(fps, must), "",
-                 "## 규칙 없음", "", "바뀐 작업이 쓰는데 어느 불변식도 보지 않는 테이블이다.", "", *rules, ""]
-        text = "\n".join([*head, markdown(report)])
+    fps = None
+    engine = make_engine(target)
+    try:
+        async def footprints() -> dict:
+            return fps or await record_all(target, engine, impl)
+
+        if since is not None:
+            diff, top = _diff(target, since)
+            if diff:
+                fps = await footprints()
+            changes = changed_ops(target, impl, diff, top, {name: f.code for name, f in (fps or {}).items()})
+            must = set(changes.ops)
+            picked = {"since": since, "unmapped": changes.unmapped, "no_source": changes.no_source,
+                      "uncovered": changes.uncovered}
+            head = [f"# diff 로 고른 작업 ({since} 기준)", "",
+                    f"- 고른 작업: {', '.join(changes.ops) or '없음'}",
+                    f"- 작업 함수가 없는 파일이라 작업을 고르지 않은 변경(unmapped): {', '.join(changes.unmapped) or '없음'}",
+                    f"- diff 로 고를 수 없는 작업(no_source): {', '.join(changes.no_source) or '없음'}",
+                    f"- 어느 작업도 닿지 않는 바뀐 코드(uncovered): {', '.join(changes.uncovered) or '없음'}", ""]
+            if missed := unseen(picked):
+                head += [f"주의: 바뀐 코드 {len(missed)}곳은 이번 탐색이 보지 않는다. 보려면 대상에 그 코드를 부르는 작업을 더한다.", ""]
+        else:
+            must = {name.strip() for name in ops if name.strip()}
+            if not must:
+                raise ValueError("ops 에 바뀐 작업 이름이 없다")
+        unknown = must - set(target.op_names(impl))
+        if unknown:
+            raise ValueError(f"{target_name} / {impl} 의 작업이 아니다: {', '.join(sorted(unknown))}")
+        if not must:  # diff 가 어느 작업도 지나가지 않았다. 실패가 아니다
+            report = {"target": target_name, "impl": impl, "ops_changed": [], **picked, "violations": []}
+            text = "\n".join([*head, "바뀐 작업이 없어 탐색하지 않았다.", ""])
+        else:
+            fps = await footprints()
+            names = set(partners(fps, must))
+            finds = await run_all(target_name, target, engine, impl, path, plan(must, names, seed, runs), names, must,
+                                  {name: f.steps for name, f in fps.items()}, jobs)
+            report = {**summary(target, impl, seed, runs, finds, names, must), "sweep_runs": finds.sweep_runs}
+            no_rules = _no_rules(target, fps, must)
+            for v in report["violations"]:
+                v["has_changed"] = bool(must & set(v["ops"]))
+            report = {**report, "ops_changed": sorted(must), **picked, "no_rules": no_rules}
+            rules = (["대상에 watched 가 없어 확인하지 못했다."] if no_rules is None else
+                     [f"- {op}: " + ("발자국을 다 보지 못해 확인하지 못했다" if tables is None else ', '.join(tables) or '없음')
+                      for op, tables in no_rules.items()])
+            head += [f"# 바뀐 작업: {', '.join(sorted(must))}", "", *footprint_lines(fps, must), "",
+                     "## 규칙 없음", "", "바뀐 작업이 쓰는데 어느 불변식도 보지 않는 테이블이다.", "", *rules, ""]
+            text = "\n".join([*head, markdown(report)])
+    finally:
+        await engine.dispose()
     path.mkdir(parents=True, exist_ok=True)
     (path / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     (path / "report.md").write_text(text, encoding="utf-8")
@@ -175,8 +201,11 @@ def failing(report: dict) -> list[dict]:
 
 
 def check_changed(target_name: str, impl: str, *, ops=None, since=None, runs: int = 50, seed: int = 100001,
-                  out: str | Path = "reports") -> dict:
-    report, _, path = asyncio.run(run_changed(target_name, impl, ops=ops, since=since, runs=runs, seed=seed, out=out))
+                  out: str | Path = "reports", jobs: int = 1) -> dict:
+    report, _, path = asyncio.run(run_changed(target_name, impl, ops=ops, since=since, runs=runs, seed=seed, out=out,
+                                         jobs=jobs))
+    if not report["ops_changed"] and (missed := unseen(report)):  # CLI 의 종료 코드 4
+        raise NotSeen("바뀐 코드가 있는데 닿는 작업이 하나도 없어 아무것도 보지 못했다:\n" + "\n".join(f"- {m}" for m in missed))
     if bad := failing(report):
         raise NewViolation("바뀐 작업이 든 새 위반:\n" + "\n".join(
             f"- {v['invariant']} [{', '.join(v['ops'])}] {path / v['case']}" for v in bad))
