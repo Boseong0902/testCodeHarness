@@ -15,7 +15,8 @@ class Target(Protocol):
     impls: list[str]
     # 없어도 되는 것: name(없으면 클래스 이름), report_only(실패로 세지 않는 불변식), not_checked(보고서에 적을 빈틈),
     # op_function(name) -> Callable | None(작업을 구현한 함수. 없으면 diff 로 그 작업을 고를 수 없다),
-    # repo: Path(diff 를 뽑을 대상 저장소 안의 폴더), watched: dict[str, tuple[str, ...]](불변식마다 보는 테이블)
+    # repo: Path(diff 를 뽑을 대상 저장소 안의 폴더), watched: dict[str, tuple[str, ...]](불변식마다 보는 테이블),
+    # database(시험 DB 이름), later(시간이 지나게 하는 작업 이름. bind 만 안다), order_columns: tuple["표.칸"](끼어든 차례에 따라 달라도 되는 칸)
 
     def op_names(self, impl: str) -> list[str]: ...
     # only 가 있으면 그 이름의 작업만 만든다. 만들 수 없으면 빈 목록이다

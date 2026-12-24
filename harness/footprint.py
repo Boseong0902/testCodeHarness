@@ -1,6 +1,10 @@
 """작업마다 읽고 쓰는 테이블(발자국)과, 바뀐 작업과 겹치는 짝(구현 계획 4-1)."""
 import json
-from dataclasses import dataclass
+import os
+import sys
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, StatementError
@@ -16,6 +20,8 @@ class Footprint:
     writes: list[str]
     runs: int
     opaque: int
+    steps: int = 0  # 성공한 실행 가운데 가장 긴 것의 문장 수(커밋 · 되돌리기 포함)
+    code: list[tuple[str, int]] = field(default_factory=list)  # 실제로 지나간 대상 함수의 (파일, 첫 줄)
 
 
 class _Recorder:
@@ -23,12 +29,18 @@ class _Recorder:
 
     def __init__(self, conn):
         self.conn, self.reads, self.writes, self.deletes, self.opaque = conn, set(), set(), set(), 0
+        self.steps = 0
 
     async def execute(self, sql, params=None):
+        self.steps += 1
         try:
             # 계획 확인이 실패해도 작업의 트랜잭션이 깨지지 않게 SAVEPOINT 안에서 한다
             async with self.conn.begin_nested():
-                plan = (await self.conn.execute(text("EXPLAIN (FORMAT JSON) " + sql.text), params)).scalar_one()
+                # VERBOSE 여야 계획에 Schema 가 나온다
+                explain = text("EXPLAIN (VERBOSE, FORMAT JSON) " + sql.text)
+                # 문장에 붙은 bindparam(형 · 기본값, 예: JSONB)을 잇는다. 공개 API 가 없어 비공개 속성을 읽는다
+                explain = explain.bindparams(*sql._bindparams.values())
+                plan = (await self.conn.execute(explain, params)).scalar_one()
         except (StatementError, AttributeError):  # DB 오류, 다시 감쌀 수 없는 문장(bindparams 기본값 · text 가 아닌 것)
             self.opaque += 1
         else:
@@ -42,9 +54,11 @@ class _Recorder:
         return await self.conn.execute(sql, params)
 
     async def commit(self):
+        self.steps += 1
         await self.conn.commit()
 
     async def rollback(self):
+        self.steps += 1
         await self.conn.rollback()
 
 
@@ -54,6 +68,8 @@ def _walk(node, reads: set, writes: set, deletes: set) -> tuple[set, set, set]:
             _walk(n, reads, writes, deletes)
     elif isinstance(node, dict):
         name = node.get("Relation Name")
+        if name and node.get("Schema") not in (None, "public"):
+            name = f"{node['Schema']}.{name}"  # regclass::text 와 같은 꼴. public 은 search_path 에 있어 이름만 둔다
         if name and node.get("Node Type") == "ModifyTable":
             writes.add(name)
             if node.get("Operation") == "Delete":
@@ -67,9 +83,9 @@ def _walk(node, reads: set, writes: set, deletes: set) -> tuple[set, set, set]:
 
 
 async def _roots(engine: AsyncEngine, names: set[str]) -> dict[str, str]:
-    """파티션 이름을 부모 테이블 이름으로 바꾼다."""
+    """파티션 이름을 부모 테이블 이름으로 바꾸고, _hidden 이 견주는 regclass::text 꼴(search_path 에 있으면 이름만)로 맞춘다."""
     async with engine.connect() as conn:
-        return {n: (await conn.execute(text("SELECT coalesce(pg_partition_root(CAST(:n AS regclass))::text, CAST(:n AS text))"),
+        return {n: (await conn.execute(text("SELECT coalesce(pg_partition_root(CAST(:n AS regclass)), CAST(:n AS regclass))::text"),
                                        {"n": n})).scalar_one() for n in names}
 
 
@@ -89,8 +105,31 @@ async def _hidden(engine: AsyncEngine, writes: set[str], deletes: set[str]) -> t
     return parents, children, triggers
 
 
+@contextmanager
+def _calls(repo: Path | None):
+    """대상 저장소의 함수 가운데 실제로 불린 것을 (파일, 첫 줄)로 모은다."""
+    seen: set[tuple[str, int]] = set()
+    if repo is None:
+        yield seen
+        return
+    root = os.path.normcase(str(Path(repo).resolve())) + os.sep
+
+    def hook(frame, event, _arg):
+        if event == "call":
+            code = frame.f_code
+            if os.path.normcase(code.co_filename).startswith(root) and "site-packages" not in code.co_filename:
+                seen.add((code.co_filename, code.co_firstlineno))
+    before = sys.getprofile()
+    sys.setprofile(hook)
+    try:
+        yield seen
+    finally:
+        sys.setprofile(before)
+
+
 async def record(target, engine: AsyncEngine, impl: str, op_name: str, tries: int = 50, want: int = 5) -> Footprint:
     reads, writes, deletes, opaque, ok = set(), set(), set(), 0, 0
+    steps, code = 0, set()
     for seed in range(tries):
         case = make_case(target, impl, seed, only={op_name})
         if not case.ops:
@@ -102,13 +141,16 @@ async def record(target, engine: AsyncEngine, impl: str, op_name: str, tries: in
             async with engine.connect() as conn:
                 rec = _Recorder(conn)
                 try:
-                    await target.bind(case.ops[0], impl)(rec)
+                    with _calls(getattr(target, "repo", None)) as called:
+                        await target.bind(case.ops[0], impl)(rec)
                 except (PermissionError, ValueError, DBAPIError):
                     continue  # 성공한 실행만 센다. 거절된 실행은 도중까지의 테이블만 보여 준다
         reads |= rec.reads
         writes |= rec.writes
         deletes |= rec.deletes
         opaque += rec.opaque
+        steps = max(steps, rec.steps)
+        code |= called
         ok += 1
         if ok == want:
             break
@@ -117,7 +159,8 @@ async def record(target, engine: AsyncEngine, impl: str, op_name: str, tries: in
     roots = await _roots(engine, reads | writes)
     reads, writes, deletes = ({roots[n] for n in group} for group in (reads, writes, deletes))
     parents, children, triggers = await _hidden(engine, writes, deletes)
-    return Footprint(op_name, sorted(reads | parents), sorted(writes | children), ok, opaque + triggers)
+    return Footprint(op_name, sorted(reads | parents), sorted(writes | children), ok, opaque + triggers,
+                     steps, sorted(code))
 
 
 async def record_all(target, engine: AsyncEngine, impl: str) -> dict[str, Footprint]:

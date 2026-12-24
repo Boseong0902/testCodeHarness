@@ -25,12 +25,14 @@ SELECT pid, blockers FROM (
 class Result:
     status: str  # ok | rejected | killed | error
     detail: str = ""  # DB 오류면 SQLSTATE 로 시작한다
+    committed: bool = False  # 커밋이 한 번이라도 끝났다. killed 여도 데이터가 남았을 수 있다
 
 
 @dataclass
 class Trace:
     schedule: list[int] = field(default_factory=list)
     results: list[Result] = field(default_factory=list)
+    commits: list[tuple[int, int]] = field(default_factory=list)  # 커밋이 끝난 (작업, 문장 번호)
 
 
 class _Killed(BaseException):
@@ -38,8 +40,8 @@ class _Killed(BaseException):
 
 
 class _Conn:
-    def __init__(self, conn, gate):
-        self._conn, self._gate = conn, gate
+    def __init__(self, conn, gate, committed):
+        self._conn, self._gate, self._committed = conn, gate, committed
 
     async def execute(self, sql, params=None):
         await self._gate()
@@ -48,6 +50,7 @@ class _Conn:
     async def commit(self):
         await self._gate()
         await self._conn.commit()
+        self._committed()
 
     async def rollback(self):
         await self._gate()
@@ -70,9 +73,13 @@ def _deadlocked(waits: dict[int, list[int]]) -> bool:
 
 async def run_steps(engine: AsyncEngine, ops: list[Op], choose: Callable[[list[int]], int],
                     faults: Iterable = ()) -> Trace:
-    """faults 의 문장 번호는 1부터 센다. (0, 1) 은 0번 작업의 첫 문장 앞이다."""
+    """faults 의 문장 번호는 1부터 센다. (0, 1) 은 0번 작업의 첫 문장 앞이다.
+
+    (0, 5, "after") 는 5번째 문장이 커밋일 때, 커밋은 됐는데 그 응답을 잃은 것이다."""
     loop = asyncio.get_running_loop()
-    kill = {tuple(f) for f in faults}
+    faults = {tuple(f) for f in faults}
+    kill = {f for f in faults if len(f) == 2}
+    lose = {f[:2] for f in faults if len(f) == 3}
     changed = asyncio.Event()
     gates: dict[int, asyncio.Future] = {}  # 차례를 기다리는 작업
     steps = [0] * len(ops)
@@ -86,14 +93,24 @@ async def run_steps(engine: AsyncEngine, ops: list[Op], choose: Callable[[list[i
             changed.set()
             await gates[i]
 
+        def committed():
+            trace.commits.append((i, steps[i]))
+            if (i, steps[i]) in lose:
+                raise _Killed
+
         async with engine.connect() as conn:
             pids[i] = (await conn.get_raw_connection()).driver_connection.get_server_pid()
             try:
-                await op(_Conn(conn, gate))
+                await op(_Conn(conn, gate, committed))
                 return Result("ok")
             except _Killed:
+                if (i, steps[i]) in lose:  # 끊는 쪽(kill)처럼 서버 프로세스가 사라질 때까지 기다린다
+                    async with engine.connect() as other:
+                        if not (await other.execute(text("SELECT pg_terminate_backend(:p, 5000)"), {"p": pids[i]})).scalar_one():
+                            raise TimeoutError(f"작업 {i} 의 연결이 끊어지지 않는다") from None
                 await conn.invalidate()
-                return Result("killed", f"{steps[i]}번째 문장 앞에서 연결을 끊었다")
+                where = "커밋 뒤 응답을 잃었다" if (i, steps[i]) in lose else "앞에서 연결을 끊었다"
+                return Result("killed", f"{steps[i]}번째 문장 {where}")
             except (PermissionError, ValueError) as exc:
                 return Result("rejected", _describe(exc))
             except Exception as exc:
@@ -159,6 +176,8 @@ async def run_steps(engine: AsyncEngine, ops: list[Op], choose: Callable[[list[i
                 else:
                     go.set_result(None)
             trace.results = [t.result() for t in tasks]
+            for i, _ in trace.commits:
+                trace.results[i].committed = True
         finally:
             for t in tasks:
                 t.cancel()
