@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from harness.api import NewViolation, check_changed
+from harness.api import NewViolation, NotSeen, check_changed
 from test_changes import git
 from test_cli import since_repo, target  # noqa: F401  가짜 대상과, 그 함수가 든 git 저장소
 
@@ -67,3 +67,15 @@ def test_since_picks_an_op_moved_into_an_untracked_file(target, since_repo, tmp_
         check_changed("fake", "racy", since="HEAD", runs=6, seed=1, out=tmp_path)
     [report] = tmp_path.glob("*/report.json")
     assert json.loads(report.read_text(encoding="utf-8"))["ops_changed"] == ["bump"]
+
+
+def test_changed_code_that_no_op_reaches_raises_not_seen(target, since_repo, tmp_path):
+    (since_repo.parent / "other.py").write_text("x = 1\n", encoding="utf-8")
+    with pytest.raises(NotSeen, match="other.py"):
+        check_changed("fake", "atomic", since="HEAD", out=tmp_path)
+    assert issubclass(NotSeen, AssertionError)
+
+
+def test_changing_only_documents_does_not_raise(target, since_repo, tmp_path):
+    (since_repo.parent / "notes.md").write_text("x\n", encoding="utf-8")
+    assert check_changed("fake", "atomic", since="HEAD", out=tmp_path)["ops_changed"] == []

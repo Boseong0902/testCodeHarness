@@ -136,7 +136,7 @@ async def test_read_then_write_like_count_breaks_i2(engine, newsfeed, monkeypatc
     (False, 1, None, {"I2"}),
 ])
 async def test_i2_allows_zero_only_after_reconcile(engine, newsfeed, locked, drifted, times, reconcile, found):
-    ops, results = ([{"op": "reconcile_like_counts"}], [Result(reconcile)]) if reconcile else ([], [])
+    ops, results = ([{"op": "reconcile_like_counts"}], [Result(reconcile, committed=reconcile == "ok")]) if reconcile else ([], [])
     await newsfeed.reset(engine, "fanout", 100000)
     first = await drift(engine)
     post = next(p for p, d in first.items() if bool(d) == drifted)
@@ -218,3 +218,14 @@ async def test_live_rank_runs_clean_in_series(engine, newsfeed):
         case = make_case(newsfeed, "live_rank", seed)
         case.schedule = [0]
         assert broken(await run_case(newsfeed, engine, case)) <= {"I3"}
+
+
+async def test_reconcile_cut_after_commit_is_not_a_broken_counter(engine, newsfeed):
+    # 커밋 뒤 응답만 잃으면 결과는 killed 지만 대조는 된 것이다. 맞게 고친 좋아요 수를 I2 로 세면 안 된다
+    case = Case("newsfeed", "fanout", 1, [{"op": "reconcile_like_counts"}])
+    whole = await run_case(newsfeed, engine, case)
+    assert broken(whole) == set()
+    cut = await run_case(newsfeed, engine, Case(case.target, case.impl, case.seed, case.ops, [],
+                                               [[0, whole.commits[-1][1], "after"]]))
+    assert [r.status for r in cut.results] == ["killed"]
+    assert broken(cut) == set()

@@ -40,6 +40,7 @@ def since_repo(tmp_path, target):
     src = root / "sub" / "ops.py"
     src.write_text("def bump():\n    return 1\n\n\ndef noise():\n    return 2\n", encoding="utf-8")
     commit_all(root)
+    (root / ".git" / "info" / "exclude").write_text("__pycache__/\n", encoding="utf-8")
     spec = importlib.util.spec_from_file_location(f"tch_since_{id(tmp_path)}", src)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -337,3 +338,40 @@ def test_pin_without_violation_is_2_and_copies_nothing(target, cli, pin, tmp_pat
     assert cli("replay", path) == 0  # 실행은 되고 위반만 없다
     assert cli("pin", path) == 2
     assert list(cases.iterdir()) == []
+
+
+@pytest.mark.parametrize("files, code", [
+    ({"other.py": "x = 1\n"}, 4),  # 바뀐 코드가 있는데 닿는 작업이 없다
+    ({"notes.md": "x\n", "a.TXT": "x\n", "b.rst": "x\n"}, 0),  # 문서만 바뀌었다
+    ({"ops.py": "def bump():\n    return 1\n\n\ndef noise():\n    return 2\n\n\ndef lonely():\n    return 3\n"}, 4),
+    ({}, 0),
+])
+def test_changed_since_is_4_when_changed_code_was_not_seen(target, since_repo, cli, tmp_path, files, code):
+    for name, body in files.items():
+        (since_repo.parent / name).write_text(body, encoding="utf-8")
+    assert cli("changed", "--target", "fake", "--impl", "atomic", "--since", "HEAD", "--out", tmp_path / "out") == code
+
+
+def test_changed_since_picks_the_op_that_ran_through_a_changed_file(target, since_repo, cli, tmp_path, monkeypatch):
+    helper = since_repo.parent / "helper.py"
+    helper.write_text("def far():\n    return 1\n", encoding="utf-8")
+    commit_all(since_repo.parent.parent)
+    spec = importlib.util.spec_from_file_location(f"tch_helper_{id(tmp_path)}", helper)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    bind = type(target).bind
+
+    def through_helper(op, impl):
+        run = bind(target, op, impl)
+
+        async def wrapped(conn):
+            if op["op"] == "bump":
+                mod.far()
+            await run(conn)
+        return wrapped
+    monkeypatch.setattr(target, "bind", through_helper)
+    helper.write_text("def far():\n    return 2\n", encoding="utf-8")
+    out = tmp_path / "out"
+    code = cli("changed", "--target", "fake", "--impl", "atomic", "--since", "HEAD", "--runs", 1, "--out", out)
+    [report] = out.glob("*/report.json")
+    assert (code, json.loads(report.read_text(encoding="utf-8"))["ops_changed"]) == (0, ["bump"])

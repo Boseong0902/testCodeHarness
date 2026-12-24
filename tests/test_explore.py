@@ -185,10 +185,34 @@ async def test_explore_skips_cases_that_have_no_ops(engine, fake_target, fake, t
 async def test_explore_counts_only_executed_cases(monkeypatch, engine, fake_target, fake, tmp_path):
     real = make_case
 
-    def half_empty(target, impl, seed, only=None, must=None):
+    def half_empty(target, impl, seed, only=None, must=None, steps=None):
         case = real(target, impl, seed, only=only, must=must)
         return replace(case, ops=[]) if seed % 2 == 0 else case  # 짝수 시드는 뽑지 못한 사례
     monkeypatch.setattr(explore_mod, "make_case", half_empty)
     report = await explore_mod.explore(fake_target, engine, "atomic", 1, 6, tmp_path / "out",
                                        only={"bump", "noise"}, must={"bump"})
     assert (report["skipped"], report["executions"]) == (3, 3 * explore_mod.ORDERS)
+
+
+def test_make_case_with_steps_cuts_anywhere_in_the_op():
+    target = load_target("newsfeed")
+    steps = dict.fromkeys(target.op_names("fanout"), 30)
+    pairs = [(make_case(target, "fanout", s), make_case(target, "fanout", s, steps=steps)) for s in range(100)]
+    assert [a.ops for a, _ in pairs] == [b.ops for _, b in pairs]
+    cuts = [n for _, b in pairs for _, n in b.faults]
+    assert min(cuts) >= 1 and explore_mod.MAX_STATEMENT < max(cuts) <= 30
+    short = dict.fromkeys(steps, 1)
+    assert {n for s in range(100) for _, n in make_case(target, "fanout", s, steps=short).faults} == {1}
+
+
+async def test_run_case_snap_holds_tables_before_and_after(engine, fake):
+    out = await run_case(fake, engine, Case("fake", "atomic", 1, [BUMP]), snap=True)
+    before, after = ({r["id"]: r["n"] for r in s["tch_test"]} for s in (out.base, out.state))
+    assert (before, after) == ({1: 0, 2: 0}, {1: 1, 2: 0})
+    assert out.commits == [(0, 2)]
+
+
+async def test_minimize_keeps_an_after_fault(engine, fake):
+    case = Case("fake", "atomic", 1, [NOISE, {"op": "half"}], [], [[1, 2, "after"]])  # a 만 커밋된다
+    small = await minimize(fake, engine, case, "HALF")
+    assert (small.ops, small.faults) == ([{"op": "half"}], [[0, 2, "after"]])
